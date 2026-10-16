@@ -1,6 +1,6 @@
 # 07 — First vertical slice: create, inspect and revise an object
 
-Status: implementation-slice specification v1; not implemented. Uses specs [01](01-design-document.md), [02](02-operation-contracts.md), [03](03-geometry-backends.md), and [04](04-artistic-scenes-and-viewer.md). It establishes shared end-to-end foundations, not the product's final feature scope.
+Status: implementation-slice specification v1; Manifold-backed box path in progress. Uses specs [01](01-design-document.md), [02](02-operation-contracts.md), [03](03-geometry-backends.md), and [04](04-artistic-scenes-and-viewer.md). It establishes shared end-to-end foundations, not the product's final feature scope.
 
 ## Goal
 

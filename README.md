@@ -16,15 +16,29 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 
 The full original engineering scope and named technology stack are retained, with Blender added for artistic modeling, characters and presentation. Custom code is limited to integration, state, contracts, declarative recipes, orchestration, and verification. Numerical and geometry algorithms remain library responsibilities.
 
-Current status: specification baseline; implementation has not started.
+Current status: the first Manifold-backed geometry slice is implemented. It creates and revises one box per workspace, records immutable revisions and measurements, and produces a GLB preview. The broader geometry, Blender, physics, optimization, and manufacturing capabilities remain specified but unimplemented. Capability discovery reports OpenCASCADE and PyVista snapshots as unverified.
 
 ## Local Python environment
 
-Use an isolated virtual environment for development commands and dependencies:
+Use Python 3.14 in an isolated virtual environment. Install the pinned dependencies and local package:
 
 ```sh
-python3 -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
+uv pip sync --python .venv/bin/python requirements.lock
+uv pip install --python .venv/bin/python --no-deps -e .
+npm ci --prefix viewer
 ```
 
-The Python runtime version and dependency lockfile will be pinned during native-stack qualification. Recreate `.venv` with that interpreter when selected. Blender/native workers use their qualified isolated environments.
+Start the API/MCP server and viewer in separate terminals:
+
+```sh
+.venv/bin/uvicorn design_engine.api.server:app --host 127.0.0.1 --port 8000
+npm run dev --prefix viewer
+```
+
+MCP connects at `http://127.0.0.1:8000/mcp/`. Use `engine_initialize_workspace`, then `engine_get_capabilities` and `engine_execute` with a `geometry.box` operation. The viewer opens a workspace ID at its local Vite address and loads the current GLB. The `/api` HTTP routes expose the same workspace/revision/artifact data to the viewer.
+
+CI runs these gates for each push and pull request. Python checks: `.venv/bin/ruff format --check src tests`, `.venv/bin/ruff check src tests`, `.venv/bin/mypy src`, and `.venv/bin/pytest -q`. Viewer checks: `npm run format:check --prefix viewer`, `npm run lint --prefix viewer`, and `npm run build --prefix viewer`.
+
+Blender and other native backends will use their separately qualified environments. Local state is stored under `.data/` by default and is ignored by Git.

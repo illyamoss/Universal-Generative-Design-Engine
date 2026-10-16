@@ -1,0 +1,32 @@
+"""The small, explicit registry of implemented operations."""
+
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel
+
+from design_engine.contracts import BoxArguments, SetWidthArguments
+
+
+@dataclass(frozen=True)
+class OperationDefinition:
+    name: str
+    version: int
+    input_model: type[BaseModel]
+    backend: str = "manifold3d"
+    representation: str = "manifold_mesh"
+
+    def capability(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "backend": self.backend,
+            "representation": self.representation,
+            "status": "verified",
+            "input_schema": self.input_model.model_json_schema(),
+        }
+
+
+OPERATIONS = {
+    ("geometry.box", 1): OperationDefinition("geometry.box", 1, BoxArguments),
+    ("document.set_width", 1): OperationDefinition("document.set_width", 1, SetWidthArguments),
+}

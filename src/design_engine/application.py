@@ -1,0 +1,266 @@
+"""Revision and artifact coordination for the first geometry slice."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from design_engine.adapters.manifold import BackendFailure, create_box
+from design_engine.contracts import BoxArguments, ExecuteRequest, SetWidthArguments
+from design_engine.registry import OPERATIONS
+
+
+class EngineError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+class Engine:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "artifacts").mkdir(exist_ok=True)
+        self.database = self.root / "engine.sqlite3"
+        with self._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS workspaces (
+                    id TEXT PRIMARY KEY, main_revision TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS revisions (
+                    id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
+                    parent_id TEXT, document TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS executions (
+                    workspace_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL, result TEXT NOT NULL,
+                    PRIMARY KEY (workspace_id, idempotency_key)
+                );
+                CREATE TABLE IF NOT EXISTS artifacts (
+                    id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
+                    revision_id TEXT NOT NULL, mime_type TEXT NOT NULL,
+                    relative_path TEXT NOT NULL, size_bytes INTEGER NOT NULL
+                );
+                """
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database, timeout=30)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    @staticmethod
+    def _id(prefix: str) -> str:
+        return f"{prefix}_{uuid.uuid4().hex}"
+
+    @staticmethod
+    def _fingerprint(payload: dict[str, Any]) -> str:
+        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(serialized.encode()).hexdigest()
+
+    @staticmethod
+    def _prior(
+        connection: sqlite3.Connection, workspace_id: str, key: str, digest: str
+    ) -> dict[str, Any] | None:
+        row = connection.execute(
+            "SELECT payload_hash, result FROM executions WHERE workspace_id=? AND idempotency_key=?",
+            (workspace_id, key),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["payload_hash"] != digest:
+            raise EngineError("idempotency_conflict", "Key was used with different content")
+        result: dict[str, Any] = json.loads(row["result"])
+        return result
+
+    def create_workspace(self, key: str) -> dict[str, Any]:
+        digest = self._fingerprint({"action": "create_workspace"})
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = self._prior(connection, "installation", key, digest)
+            if previous is not None:
+                return previous
+            workspace_id, revision_id = self._id("ws"), self._id("rev")
+            document = {
+                "schema_version": 1,
+                "conventions": {"length_unit": "mm"},
+                "parameters": {},
+                "objects": [],
+                "operations": [],
+            }
+            result = {
+                "workspace_id": workspace_id,
+                "result_revision": revision_id,
+                "status": "succeeded",
+            }
+            connection.execute("INSERT INTO workspaces VALUES (?,?)", (workspace_id, revision_id))
+            connection.execute(
+                "INSERT INTO revisions VALUES (?,?,?,?)",
+                (revision_id, workspace_id, None, json.dumps(document)),
+            )
+            connection.execute(
+                "INSERT INTO executions VALUES (?,?,?,?)",
+                ("installation", key, digest, json.dumps(result)),
+            )
+            return result
+
+    def workspace(self, workspace_id: str) -> dict[str, Any]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT main_revision FROM workspaces WHERE id=?", (workspace_id,)
+            ).fetchone()
+            if row is None:
+                raise EngineError("not_found", "Workspace does not exist")
+            return {"workspace_id": workspace_id, "main_revision": row["main_revision"]}
+
+    def revision(self, workspace_id: str, revision_id: str) -> dict[str, Any]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT parent_id, document FROM revisions WHERE workspace_id=? AND id=?",
+                (workspace_id, revision_id),
+            ).fetchone()
+            if row is None:
+                raise EngineError("not_found", "Revision does not exist")
+            return {
+                "workspace_id": workspace_id,
+                "revision_id": revision_id,
+                "parent_id": row["parent_id"],
+                "document": json.loads(row["document"]),
+            }
+
+    def execute(self, request: ExecuteRequest) -> dict[str, Any]:
+        payload = request.model_dump(mode="json")
+        digest = self._fingerprint(payload)
+        with self._connect() as connection:
+            previous = self._prior(
+                connection, request.workspace_id, request.idempotency_key, digest
+            )
+            if previous is not None:
+                return previous
+        if request.source_revision != request.expected_revision:
+            raise EngineError("invalid_input", "Source and expected revision differ")
+        source = self.revision(request.workspace_id, request.source_revision)
+        if self.workspace(request.workspace_id)["main_revision"] != request.expected_revision:
+            raise EngineError("revision_conflict", "Main revision has changed")
+        operation = request.operations[0]
+        if (operation.name, operation.version) not in OPERATIONS:
+            raise EngineError("unsupported_operation", "Operation version is unavailable")
+        document: dict[str, Any] = source["document"]
+        try:
+            if operation.name == "geometry.box":
+                arguments = BoxArguments.model_validate(operation.arguments)
+                size = arguments.size.value
+                object_id = self._id("obj")
+            else:
+                change = SetWidthArguments.model_validate(operation.arguments)
+                objects: list[dict[str, Any]] = document["objects"]
+                if len(objects) != 1 or objects[0]["id"] != change.object_id:
+                    raise EngineError("not_found", "Object does not exist in source revision")
+                object_id = change.object_id
+                old_size: list[float] = objects[0]["size_mm"]
+                size = (change.width, old_size[1], old_size[2])
+        except ValidationError as exc:
+            raise EngineError("invalid_input", str(exc)) from exc
+        if operation.name == "geometry.box" and document["objects"]:
+            raise EngineError("invalid_input", "First slice supports one object per workspace")
+        with tempfile.TemporaryDirectory(prefix="ugde-") as temporary:
+            preview = Path(temporary) / "preview.glb"
+            try:
+                measurements = create_box(size, preview)
+            except (BackendFailure, subprocess.TimeoutExpired) as exc:
+                raise EngineError("backend_failure", str(exc)) from exc
+            data = preview.read_bytes()
+            content_hash = hashlib.sha256(data).hexdigest()
+            artifact_id = self._id("art")
+            artifact_path = self.root / "artifacts" / f"{content_hash}.glb"
+            if not artifact_path.exists():
+                temporary_artifact = self.root / "artifacts" / f".{uuid.uuid4().hex}.tmp"
+                temporary_artifact.write_bytes(data)
+                os.replace(temporary_artifact, artifact_path)
+            revision_id = self._id("rev")
+            new_document = json.loads(json.dumps(document))
+            new_document["parameters"]["width"] = {"value": size[0], "unit": "mm"}
+            new_document["objects"] = [
+                {
+                    "id": object_id,
+                    "label": "Box",
+                    "representation": "manifold_mesh",
+                    "size_mm": list(size),
+                    "preview_artifact_id": artifact_id,
+                    "measurements": measurements,
+                }
+            ]
+            new_document["operations"] = [
+                {"id": operation.id, "name": "geometry.box", "version": 1, "size_mm": list(size)}
+            ]
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "result_revision": revision_id,
+                "outputs": {
+                    operation.id: {
+                        "object_id": object_id,
+                        "artifact_id": artifact_id,
+                        "measurements": measurements,
+                    }
+                },
+            }
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                previous = self._prior(
+                    connection, request.workspace_id, request.idempotency_key, digest
+                )
+                if previous is not None:
+                    return previous
+                updated = connection.execute(
+                    "UPDATE workspaces SET main_revision=? WHERE id=? AND main_revision=?",
+                    (revision_id, request.workspace_id, request.expected_revision),
+                )
+                if updated.rowcount != 1:
+                    raise EngineError("revision_conflict", "Main revision changed during execution")
+                connection.execute(
+                    "INSERT INTO revisions VALUES (?,?,?,?)",
+                    (
+                        revision_id,
+                        request.workspace_id,
+                        request.source_revision,
+                        json.dumps(new_document),
+                    ),
+                )
+                connection.execute(
+                    "INSERT OR IGNORE INTO artifacts VALUES (?,?,?,?,?,?)",
+                    (
+                        artifact_id,
+                        request.workspace_id,
+                        revision_id,
+                        "model/gltf-binary",
+                        f"artifacts/{content_hash}.glb",
+                        len(data),
+                    ),
+                )
+                connection.execute(
+                    "INSERT INTO executions VALUES (?,?,?,?)",
+                    (request.workspace_id, request.idempotency_key, digest, json.dumps(result)),
+                )
+            return result
+
+    def artifact(self, workspace_id: str, artifact_id: str) -> Path:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT relative_path FROM artifacts WHERE workspace_id=? AND id=?",
+                (workspace_id, artifact_id),
+            ).fetchone()
+            if row is None:
+                raise EngineError("not_found", "Artifact does not exist")
+            relative_path: str = row["relative_path"]
+            return self.root / relative_path
