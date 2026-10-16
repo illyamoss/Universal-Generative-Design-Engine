@@ -1,6 +1,6 @@
 # 07 — First vertical slice: create, inspect and revise an object
 
-Status: implementation-slice specification v1; Manifold-backed box path in progress. Uses specs [01](01-design-document.md), [02](02-operation-contracts.md), [03](03-geometry-backends.md), and [04](04-artistic-scenes-and-viewer.md). It establishes shared end-to-end foundations, not the product's final feature scope.
+Status: accepted implementation slice v1. The Manifold-backed box path, MCP workflow, viewer preview, immutable revisions and real worker-kill cleanup/retry path are verified. OpenCASCADE and headless PyVista snapshots remain unverified. Manifold was selected because the `pythonocc-core` worker environment was not qualified for the pinned Python runtime. Uses specs [01](01-design-document.md), [02](02-operation-contracts.md), [03](03-geometry-backends.md), and [04](04-artistic-scenes-and-viewer.md). It establishes shared end-to-end foundations, not the product's final feature scope.
 
 ## Goal
 

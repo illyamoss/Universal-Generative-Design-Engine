@@ -1,12 +1,14 @@
 """Behavioral fixtures for the first real Manifold-backed slice."""
 
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 import trimesh
 from fastapi.testclient import TestClient
 
-from design_engine.adapters.manifold import BackendFailure
+from design_engine.adapters import manifold
 from design_engine.api.server import build_app
 from design_engine.application import Engine, EngineError
 from design_engine.contracts import ExecuteRequest
@@ -119,19 +121,16 @@ def test_invalid_input_does_not_advance_revision(tmp_path: Path) -> None:
     assert engine.workspace(workspace_id)["main_revision"] == revision_id
 
 
-def test_worker_failure_does_not_publish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_killed_worker_cleans_staging_and_retries_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     engine = Engine(tmp_path)
     workspace = engine.create_workspace("start")
     workspace_id, revision_id = workspace["workspace_id"], workspace["result_revision"]
-
-    def fail_worker(*_args: object) -> None:
-        raise BackendFailure("worker crashed")
-
-    monkeypatch.setattr("design_engine.application.create_box", fail_worker)
     attempt = request(
         workspace_id,
         revision_id,
-        "failed-box",
+        "recover-after-kill",
         {
             "id": "box",
             "name": "geometry.box",
@@ -139,11 +138,39 @@ def test_worker_failure_does_not_publish(tmp_path: Path, monkeypatch: pytest.Mon
             "arguments": {"size": {"value": [20, 10, 5], "unit": "mm"}},
         },
     )
+
+    actual_python = sys.executable
+    staging_root = tmp_path / "staging"
+    staging_root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(staging_root))
+    crash_worker = tmp_path / "crash-worker"
+    crash_worker.write_text(
+        f"#!{actual_python}\n"
+        "import json, os, signal, sys\n"
+        "request = json.load(sys.stdin)\n"
+        "with open(request['output_path'], 'wb') as preview:\n"
+        "    preview.write(b'partial preview')\n"
+        "os.kill(os.getpid(), signal.SIGKILL)\n",
+        encoding="utf-8",
+    )
+    crash_worker.chmod(0o755)
+    monkeypatch.setattr(manifold.sys, "executable", str(crash_worker))
     with pytest.raises(EngineError) as failure:
         engine.execute(attempt)
     assert failure.value.code == "backend_failure"
+    assert "exited with code -9" in str(failure.value)
     assert engine.workspace(workspace_id)["main_revision"] == revision_id
     assert not list((tmp_path / "artifacts").iterdir())
+    assert not list(staging_root.iterdir())
+
+    monkeypatch.setattr(manifold.sys, "executable", actual_python)
+    restarted = Engine(tmp_path)
+    result = restarted.execute(attempt)
+    assert result["status"] == "succeeded"
+    assert restarted.workspace(workspace_id)["main_revision"] == result["result_revision"]
+    artifact_id = result["outputs"]["box"]["artifact_id"]
+    assert restarted.artifact(workspace_id, artifact_id).read_bytes()[:4] == b"glTF"
+    assert len(list((tmp_path / "artifacts").glob("*.glb"))) == 1
 
 
 def test_http_preview_and_revision_identity(tmp_path: Path) -> None:

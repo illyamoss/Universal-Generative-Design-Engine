@@ -23,7 +23,10 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         available = {definition.name: definition.capability() for definition in OPERATIONS.values()}
         available["opencascade"] = {
             "status": "unverified",
-            "reason": "Worker dependency not qualified",
+            "reason": (
+                "pythonocc-core worker environment is not qualified for the pinned Python runtime; "
+                "this slice uses the qualified Manifold route"
+            ),
         }
         available["pyvista.snapshot"] = {
             "status": "unverified",

@@ -24,7 +24,10 @@ def create_box(size_mm: tuple[float, float, float], output: Path) -> dict[str, A
         check=False,
     )
     if process.returncode != 0:
-        raise BackendFailure(process.stderr[-1000:] or "Manifold worker exited unexpectedly")
+        diagnostic = process.stderr[-1000:].strip()
+        if not diagnostic:
+            diagnostic = f"Manifold worker exited with code {process.returncode}"
+        raise BackendFailure(diagnostic)
     try:
         result: dict[str, Any] = json.loads(process.stdout)
     except (ValueError, TypeError) as exc:
