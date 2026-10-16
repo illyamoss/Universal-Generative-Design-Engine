@@ -3,6 +3,8 @@
 An MCP-controlled 3D creation and engineering system for objects, organic forms, faces, characters and scenes, integrating Blender with established CAD, physics, optimization and visualization libraries.
 
 - [Corrected master specification](docs/specifications/master-specification.md)
+- [Design document and revisions](docs/specifications/01-design-document.md)
+- [Operations and MCP contracts](docs/specifications/02-operation-contracts.md)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
 - [Original user specification](docs/reference/original-master-specification.md)

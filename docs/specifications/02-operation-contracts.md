@@ -1,0 +1,112 @@
+# 02 — Operations and MCP contracts
+
+Status: implementation contract v1; not implemented. Refines master specification section 4 and uses [design-document semantics](01-design-document.md). This defines the application interface; the pinned official SDK supplies MCP transport behavior.
+
+## Registry
+
+One explicit registry maps `(name, version)` to a typed input model, output model and handler. Each entry declares effect (`read`, `derive` or `mutate`), accepted representations, units/limits, backend prerequisites, postconditions and examples. `read` returns metadata; `derive` may create immutable evidence/artifacts for an existing revision; `mutate` creates a design revision. Expensive work in either category may require a worker.
+
+Capability discovery reports installed backend/build versions and `verified`, `unverified` or `unsupported` status with reasons for the applicable configuration. Only verified configurations execute through the public interface; qualification tests exercise adapters directly. Unknown/unavailable configurations do not imply support. Add operations as their implementation slices qualify them, without exposing fake handlers for the whole roadmap.
+
+Operations use names such as `geometry.box`, `scene.set_pose`, `document.set_parameter` and `artifact.export`, with positive integer contract versions. Naming examples are not claims that these operations exist. Backend selection is recorded; requests with several possible routes must either select one or use a documented registry default. No silent route or algorithm substitution on failure.
+
+## Tool surface
+
+| Tool | Required purpose |
+| --- | --- |
+| `engine_get_capabilities` | List/filter operations; obtain schemas, versions, compatibility and limits. No workspace required. |
+| `engine_initialize_workspace` | Create conventions, empty document and `main` pointer using a creation idempotency key. |
+| `engine_execute` | Run one operation or an atomic mutation batch using the envelope below. |
+| `engine_get_workspace`, `engine_get_revision` | Inspect pointers and document snapshots. Resolve a pointer once and return its concrete revision ID. |
+| `engine_fork_revision`, `engine_compare_revisions`, `engine_promote_revision` | Alternative-design actions defined in spec 01; pointer mutations require idempotency and expected state. |
+| `engine_get_job`, `engine_cancel_job` | Observe or request cancellation of work. |
+| `engine_get_artifact` | Retrieve managed artifact metadata/content through the supported delivery mechanism. |
+
+Retain all original tool names, including render, export and simulation tools, as typed convenience aliases to the same handlers. Aliases and generic execution share validation, revisions, errors, budgets and idempotency records. Inspection helpers similarly delegate to registry reads. Aliases become available with their underlying capability.
+
+Asset import accepts an already ingested, workspace-owned artifact ID. The local client uploads bytes through a bounded application endpoint that checks size/checksum and returns that ID; native parsing happens in the isolated import job. Neither MCP nor the upload interface accepts an arbitrary server path. A broader remote asset-fetch service is outside this contract.
+
+## Execution request
+
+All executions specify `workspace_id`, `source_revision`, `idempotency_key` and an `operations` list. Mutation requests additionally specify `target_pointer` and `expected_revision`; both revision fields must match the pointer at admission, and the expected value is checked again at commit. Reads/derivations have no target pointer and never advance it. Requested resource budgets may only tighten server ceilings.
+
+Every operation has a unique request-local `id`, registered `name`/`version`, and schema-validated `arguments`. Arguments may use these tagged references where their schema allows them:
+
+- `{ "parameter": "width" }`: a parameter in the staged document.
+- `{ "object_id": "obj_existing" }`: an object in the pinned source/staged document.
+- `{ "result": "body", "output": "object" }`: a declared output of an earlier operation in the same batch.
+
+Example: create and name a box in one mutation. IDs are illustrative; the request assumes the workspace/revision exists and these capabilities have been qualified.
+
+```json
+{
+  "workspace_id": "ws_example",
+  "source_revision": "rev_001",
+  "target_pointer": "main",
+  "expected_revision": "rev_001",
+  "idempotency_key": "create-box-001",
+  "operations": [
+    {
+      "id": "body",
+      "name": "geometry.box",
+      "version": 1,
+      "arguments": {
+        "backend": "opencascade",
+        "size": { "value": [20, 10, 5], "unit": "mm" }
+      }
+    },
+    {
+      "id": "label",
+      "name": "object.rename",
+      "version": 1,
+      "arguments": {
+        "object": { "result": "body", "output": "object" },
+        "label": "Mounting blank"
+      }
+    }
+  ]
+}
+```
+
+Preflight checks schemas, duplicate IDs, references, order, representations where statically known, availability and budgets. Validate resolved native outputs again at runtime. No forward references, loops or arbitrary executable expressions. Execute sequentially initially; no generalized scheduler is needed. Server-issued stable operation/object IDs replace request-local references when persisting the feature definitions.
+
+Only mutation operations compose in an atomic batch. Reads/derivations execute singly against a committed revision; request a snapshot/export after the mutation commits. This avoids publishing evidence for abandoned intermediate states. Parameter-changing operations trigger the rebuild rules in spec 01 before publication.
+
+## Results and errors
+
+Use one application result envelope for immediate completion and job completion:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `succeeded`, `failed`, `cancelled`, or `accepted` while queued/running |
+| `execution_id`, `job_id` | Stable execution identifier; job ID only when dispatched |
+| `workspace_id`, `source_revision` | Exact input identity |
+| `result_revision` | Newly committed revision for a successful mutation; otherwise absent |
+| `outputs` | Per-operation declared results, artifact IDs and measurements; only published on success |
+| `warnings`, `error` | Structured diagnostics; error only for failure, with code, message, operation ID/field when applicable and recoverability |
+
+Never use NaN, sentinel numbers or an empty success payload to hide failures. Unknown extra input fields are rejected. Optional absent fields differ from explicitly nullable values; schemas declare nullability. Additive output fields may be ignored by clients; incompatible changes require an operation-version change.
+
+Expected error codes: `invalid_input`, `not_found`, `revision_conflict`, `idempotency_conflict`, `unsupported_operation`, `unsupported_representation`, `unsupported_export`, `selection_not_found`, `selection_ambiguous`, `dependency_error`, `resource_limit`, `backend_failure`, `internal_error`. Detailed native diagnostics remain in managed job artifacts, not stack traces exposed as routine user messages.
+
+Tool execution failures map to the pinned SDK's error-result convention; protocol/invalid-tool-call failures remain protocol errors. Successful structured results match the advertised output schema. Snapshot aliases additionally return native MCP image content with MIME type and camera/frame/revision metadata. Large binary assets use resource links/application URLs; no large base64 geometry dumps into text results.
+
+## Retry, jobs and publication
+
+Idempotency keys are scoped to workspace and normalized application action, shared across aliases and generic calls. Same key plus the same normalized request returns the existing execution/job/result, even if the pointer has since moved. Different payload returns `idempotency_conflict`. Compare requests after schema defaults/unit normalization using established serialization/hashing facilities. Resolve duplicate keys before stale-revision rejection. A corrected or intentionally repeated action uses a new key.
+
+The server chooses immediate or queued execution according to the registered policy/budget; native work never runs on the API event loop. Queued work pins its source revision, operation versions, backend configuration and inputs at admission. Persist execution/job records outside Redis. Worker retries reuse the execution identity and commit once; no automatic rebase if the target pointer moves.
+
+Jobs transition `queued → running → succeeded|failed|cancelled`; queued cancellation is also allowed. Cancellation requests are idempotent. Publication and cancellation race through one durable decision: if publication commits first, return success/already completed; if cancellation wins, prevent publication, terminate subprocesses and clean staging. Crashed jobs reconcile to their committed result or a bounded retry/failure; never infer success from worker exit alone.
+
+## Acceptance examples
+
+- **O1 — Discovery:** a qualified operation exposes schemas and runs; an unavailable backend returns its reason without attempting a substitute.
+- **O2 — Composition:** the example resolves the first output into the rename, yields one revision and a 1000 mm³ box within the fixture tolerance. A forward/missing output reference fails preflight; a runtime failure publishes no partial objects.
+- **O3 — Retry:** lose the response after commit, repeat through the convenience alias, and receive the same execution/result. Reusing that key with a changed dimension conflicts.
+- **O4 — Concurrency:** two edits start from the same pointer; at most one advances it. The other reports `revision_conflict` and preserves its diagnostics.
+- **O5 — Jobs:** queued analysis remains attached to its source revision after another edit. Restart/cancel/commit-race tests show no duplicate revision or cancelled publication.
+- **O6 — Boundaries:** reject unknown arguments, non-finite dimensions, wrong units, arbitrary paths and unsupported representation conversions before native execution where possible.
+- **O7 — Images:** a real MCP client receives an image content block and source/camera metadata; the image and viewer asset refer to the requested revision.
+
+Typed schemas and executable contract fixtures are added with implementation. This document does not prescribe hundreds of unused operation schemas, a custom protocol, or a new execution framework.

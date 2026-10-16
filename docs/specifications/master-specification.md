@@ -4,6 +4,8 @@ Revision 0.4 · 2026-10-16 · Implementation specification; capabilities remain 
 
 Implementation follows [engineering standards](../engineering-standards.md); repository agents also follow [AGENTS.md](../../AGENTS.md).
 
+Detailed contracts: [design document and revisions](01-design-document.md), [operations and MCP](02-operation-contracts.md). They refine this baseline; backend integration, inspection/delivery and analysis specs follow when their implementation slices need them.
+
 ## 1. Purpose and boundaries
 
 An external multimodal agent creates and presents mechanical objects, organic shapes, faces, characters, props, environments and complete 3D scenes through MCP. It can evaluate engineering physics, explore alternatives, inspect results, and deliver editable assets, renders, animations and manufacturing geometry. A minimal orbital viewer shows the same design and results.

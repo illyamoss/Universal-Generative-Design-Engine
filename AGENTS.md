@@ -12,5 +12,6 @@ Read `docs/specifications/master-specification.md` for product requirements and 
 - Test behavior and failure recovery using independent expectations. Native integrations require real-library tests; mocks alone do not qualify a capability.
 - Run relevant checks and report actual results, including checks not run. Never describe an untested capability as verified.
 - Update the affected spec/contract when behavior changes. Record consequential architecture departures briefly with their reason; routine implementation choices need no additional approval.
+- After completing each coherent set of requested changes and relevant checks, create a focused Git commit with a descriptive message, then push it to the configured upstream branch. Do not commit secrets or generated environments. If a push fails, retain the commit and report the exact blocker; never discard the user's changes.
 
 This repository currently contains specifications and initial formatting settings. Runtime scaffolding must add the executable quality checks described in the engineering standard before the first implementation slice is accepted.
