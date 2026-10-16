@@ -5,6 +5,8 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_WORKSPACE_OBJECTS = 64
+MAX_DESIGN_PARAMETERS = 64
+MAX_PARAMETRIC_OPERATIONS = 32
 
 
 class StrictModel(BaseModel):
@@ -134,6 +136,23 @@ class CadBooleanArguments(StrictModel):
         return self
 
 
+class ParameterDefinition(StrictModel):
+    value: float | None = Field(default=None, ge=-1e9, le=1e9, allow_inf_nan=False)
+    expression: str | None = Field(default=None, min_length=1, max_length=256)
+    unit: Literal["mm", "deg", "1"]
+
+    @model_validator(mode="after")
+    def one_definition(self) -> Self:
+        if (self.value is None) == (self.expression is None):
+            raise ValueError("Provide exactly one of value or expression")
+        return self
+
+
+class SetParameterArguments(StrictModel):
+    name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+    definition: ParameterDefinition
+
+
 class Operation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
     name: Literal[
@@ -148,6 +167,7 @@ class Operation(StrictModel):
         "geometry.sphere",
         "geometry.cylinder",
         "document.set_width",
+        "document.set_parameter",
     ]
     version: Literal[1]
     arguments: dict[str, object]

@@ -20,7 +20,9 @@ from design_engine.adapters.opencascade import (
     create_solid,
     stl_to_glb,
 )
+from design_engine.adapters.parameter_expressions import evaluate
 from design_engine.contracts import (
+    MAX_PARAMETRIC_OPERATIONS,
     MAX_WORKSPACE_OBJECTS,
     BoxArguments,
     CadBooleanArguments,
@@ -32,9 +34,11 @@ from design_engine.contracts import (
     CadTranslateArguments,
     CylinderArguments,
     ExecuteRequest,
+    SetParameterArguments,
     SetWidthArguments,
     SphereArguments,
 )
+from design_engine.parameter_bindings import resolve
 from design_engine.registry import OPERATIONS
 
 
@@ -45,7 +49,8 @@ class EngineError(Exception):
 
 
 class Engine:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, artifact_source: Path | None = None) -> None:
+        self._artifact_source = artifact_source
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "artifacts").mkdir(exist_ok=True)
@@ -158,6 +163,11 @@ class Engine:
             }
 
     def execute(self, request: ExecuteRequest) -> dict[str, Any]:
+        return self._execute(request)
+
+    def _execute(
+        self, request: ExecuteRequest, *, created_object_id: str | None = None
+    ) -> dict[str, Any]:
         payload = request.model_dump(mode="json")
         digest = self._fingerprint(payload)
         with self._connect() as connection:
@@ -178,6 +188,32 @@ class Engine:
         objects: list[dict[str, Any]] = document["objects"]
         if any(item["id"] == operation.id for item in document["operations"]):
             raise EngineError("invalid_input", "Operation ID already exists in source revision")
+        if operation.name == "document.set_parameter":
+            return self._set_parameter(request, digest, document)
+        original_arguments = operation.arguments
+        try:
+            resolved, dependencies = resolve(
+                original_arguments,
+                {
+                    name: document["parameters"][name]
+                    for name in document.get("parameter_definitions", {})
+                },
+            )
+        except ValueError as exc:
+            raise EngineError("invalid_input", str(exc)) from exc
+        operation = operation.model_copy(update={"arguments": resolved})
+        if document.get("rebuild_base_revision") is not None:
+            base = self.revision(request.workspace_id, document["rebuild_base_revision"])[
+                "document"
+            ]
+            suffix = document["operations"][len(base["operations"]) :]
+            if (
+                sum(item["name"] != "document.set_parameter" for item in suffix)
+                >= MAX_PARAMETRIC_OPERATIONS
+            ):
+                raise EngineError(
+                    "resource_limit", "Parametric history supports at most 32 modeling operations"
+                )
         creates_object = operation.name not in {
             "document.set_width",
             "geometry.cad_translate",
@@ -283,7 +319,7 @@ class Engine:
                     "unit": "mm",
                 }
                 parameter_values = {"width": box_arguments.size.value[0]}
-                object_id = self._id("obj")
+                object_id = created_object_id or self._id("obj")
             elif operation.name == "geometry.cad_box":
                 cad_arguments = CadBoxArguments.model_validate(operation.arguments)
                 primitive = "cad_box"
@@ -294,7 +330,7 @@ class Engine:
                     "unit": "mm",
                 }
                 parameter_values = {}
-                object_id = self._id("obj")
+                object_id = created_object_id or self._id("obj")
             elif operation.name == "geometry.cad_extrude":
                 extrusion = CadExtrudeArguments.model_validate(operation.arguments)
                 primitive = "cad_extrude"
@@ -306,7 +342,7 @@ class Engine:
                     "unit": "mm",
                 }
                 parameter_values = {}
-                object_id = self._id("obj")
+                object_id = created_object_id or self._id("obj")
             elif operation.name == "geometry.cad_sphere":
                 cad_sphere_arguments = CadSphereArguments.model_validate(operation.arguments)
                 primitive = "cad_sphere"
@@ -314,7 +350,7 @@ class Engine:
                 parameters = {"radius_mm": cad_sphere_arguments.radius}
                 recorded_parameters = {"radius": cad_sphere_arguments.radius, "unit": "mm"}
                 parameter_values = {}
-                object_id = self._id("obj")
+                object_id = created_object_id or self._id("obj")
             elif operation.name == "geometry.cad_cylinder":
                 cad_cylinder_arguments = CadCylinderArguments.model_validate(operation.arguments)
                 primitive = "cad_cylinder"
@@ -329,14 +365,14 @@ class Engine:
                     "unit": "mm",
                 }
                 parameter_values = {}
-                object_id = self._id("obj")
+                object_id = created_object_id or self._id("obj")
             elif operation.name == "geometry.sphere":
                 sphere_arguments = SphereArguments.model_validate(operation.arguments)
                 primitive = "sphere"
                 parameters = {"radius_mm": sphere_arguments.radius}
                 recorded_parameters = {"radius": sphere_arguments.radius, "unit": "mm"}
                 parameter_values = {"radius": sphere_arguments.radius}
-                object_id = self._id("obj")
+                object_id = created_object_id or self._id("obj")
             elif operation.name == "geometry.cylinder":
                 cylinder_arguments = CylinderArguments.model_validate(operation.arguments)
                 primitive = "cylinder"
@@ -353,7 +389,7 @@ class Engine:
                     "radius": cylinder_arguments.radius,
                     "height": cylinder_arguments.height,
                 }
-                object_id = self._id("obj")
+                object_id = created_object_id or self._id("obj")
             else:
                 change = SetWidthArguments.model_validate(operation.arguments)
                 target = next((item for item in objects if item["id"] == change.object_id), None)
@@ -416,7 +452,9 @@ class Engine:
             for name, value in parameter_values.items():
                 quantity = {"value": value, "unit": "mm"}
                 new_document["parameters"][f"{object_id}.{name}"] = quantity
-                if not objects or objects[0]["id"] == object_id:
+                if (not objects or objects[0]["id"] == object_id) and name not in document.get(
+                    "parameter_definitions", {}
+                ):
                     new_document["parameters"][name] = quantity
             bounds = measurements["bounds_mm"]
             size_mm = [bounds[1][axis] - bounds[0][axis] for axis in range(3)]
@@ -449,8 +487,12 @@ class Engine:
                     "version": 1,
                     "object_id": object_id,
                     "parameters": recorded_parameters,
+                    "arguments": original_arguments,
+                    "parameter_dependencies": sorted(dependencies),
                 }
             )
+            if dependencies and "rebuild_base_revision" not in new_document:
+                new_document["rebuild_base_revision"] = request.source_revision
             result = {
                 "status": "succeeded",
                 "execution_id": self._id("exec"),
@@ -469,45 +511,177 @@ class Engine:
                     }
                 },
             }
-            with self._connect() as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                previous = self._prior(
-                    connection, request.workspace_id, request.idempotency_key, digest
+            return self._commit(request, digest, new_document, published, result)
+
+    def _set_parameter(
+        self, request: ExecuteRequest, digest: str, document: dict[str, Any]
+    ) -> dict[str, Any]:
+        operation = request.operations[0]
+        try:
+            change = SetParameterArguments.model_validate(operation.arguments)
+            definitions = {
+                **document.get("parameter_definitions", {}),
+                change.name: change.definition.model_dump(exclude_none=True),
+            }
+            resolved = evaluate(definitions)
+        except ValueError as exc:
+            raise EngineError("invalid_input", str(exc)) from exc
+        new_document = json.loads(json.dumps(document))
+        new_document["parameter_definitions"] = definitions
+        new_document["parameters"].update(resolved)
+        published: list[tuple[str, str, str, int]] = []
+        rebuilt: list[str] = []
+        base_id = document.get("rebuild_base_revision")
+        if base_id is not None:
+            base = self.revision(request.workspace_id, base_id)["document"]
+            history = document["operations"][len(base["operations"]) :]
+            modeling = [item for item in history if item["name"] != "document.set_parameter"]
+            if len(modeling) > MAX_PARAMETRIC_OPERATIONS:
+                raise EngineError(
+                    "resource_limit", "Parametric history exceeds 32 modeling operations"
                 )
-                if previous is not None:
-                    return previous
-                updated = connection.execute(
-                    "UPDATE workspaces SET main_revision=? WHERE id=? AND main_revision=?",
-                    (revision_id, request.workspace_id, request.expected_revision),
-                )
-                if updated.rowcount != 1:
-                    raise EngineError("revision_conflict", "Main revision changed during execution")
-                connection.execute(
-                    "INSERT INTO revisions VALUES (?,?,?,?)",
-                    (
-                        revision_id,
-                        request.workspace_id,
-                        request.source_revision,
-                        json.dumps(new_document),
-                    ),
-                )
-                for published_id, media_type, relative_path, size_bytes in published:
+            with tempfile.TemporaryDirectory(prefix="ugde-rebuild-") as temporary:
+                staged = Engine(Path(temporary), artifact_source=self.root)
+                with self._connect() as source, staged._connect() as destination:
+                    source.backup(destination)
+                seed_id = self._id("rev")
+                seed_document = json.loads(json.dumps(base))
+                seed_document["parameter_definitions"] = definitions
+                seed_document["parameters"].update(resolved)
+                with staged._connect() as connection:
                     connection.execute(
-                        "INSERT OR IGNORE INTO artifacts VALUES (?,?,?,?,?,?)",
+                        "INSERT INTO revisions VALUES (?,?,?,?)",
                         (
-                            published_id,
+                            seed_id,
                             request.workspace_id,
-                            revision_id,
-                            media_type,
-                            relative_path,
-                            size_bytes,
+                            request.source_revision,
+                            json.dumps(seed_document),
                         ),
                     )
+                    connection.execute(
+                        "UPDATE workspaces SET main_revision=? WHERE id=?",
+                        (seed_id, request.workspace_id),
+                    )
+                    old_artifacts = {
+                        row["id"] for row in connection.execute("SELECT id FROM artifacts")
+                    }
+                revision = seed_id
+                for record in modeling:
+                    replay = ExecuteRequest.model_validate(
+                        {
+                            "workspace_id": request.workspace_id,
+                            "source_revision": revision,
+                            "expected_revision": revision,
+                            "target_pointer": "main",
+                            "idempotency_key": self._id("rebuild"),
+                            "operations": [
+                                {
+                                    "id": record["id"],
+                                    "name": record["name"],
+                                    "version": record["version"],
+                                    "arguments": record["arguments"],
+                                }
+                            ],
+                        }
+                    )
+                    result = staged._execute(replay, created_object_id=record["object_id"])
+                    revision = result["result_revision"]
+                    rebuilt.append(record["id"])
+                rebuilt_document = staged.revision(request.workspace_id, revision)["document"]
+                updated_records = {item["id"]: item for item in rebuilt_document["operations"]}
+                new_document["objects"] = rebuilt_document["objects"]
+                new_document["parameters"] = rebuilt_document["parameters"]
+                new_document["operations"] = [
+                    updated_records.get(item["id"], item) for item in document["operations"]
+                ]
+                # Publish all intermediate native assets too: consumed Boolean tools remain history.
+                with staged._connect() as connection:
+                    rows = connection.execute(
+                        "SELECT * FROM artifacts WHERE workspace_id=?", (request.workspace_id,)
+                    ).fetchall()
+                for row in rows:
+                    if row["id"] in old_artifacts:
+                        continue
+                    data = (staged.root / row["relative_path"]).read_bytes()
+                    path = self.root / row["relative_path"]
+                    if not path.exists():
+                        pending = path.parent / f".{uuid.uuid4().hex}.tmp"
+                        pending.write_bytes(data)
+                        os.replace(pending, path)
+                    published.append((row["id"], row["mime_type"], row["relative_path"], len(data)))
+        new_document["operations"].append(
+            {
+                "id": operation.id,
+                "name": operation.name,
+                "version": 1,
+                "parameters": {"name": change.name, "definition": definitions[change.name]},
+                "arguments": operation.arguments,
+            }
+        )
+        result = {
+            "status": "succeeded",
+            "execution_id": self._id("exec"),
+            "workspace_id": request.workspace_id,
+            "source_revision": request.source_revision,
+            "result_revision": self._id("rev"),
+            "outputs": {
+                operation.id: {
+                    "parameters": resolved,
+                    "rebuilt_operation_ids": rebuilt,
+                    "object_ids": [item["id"] for item in new_document["objects"]],
+                }
+            },
+        }
+        return self._commit(request, digest, new_document, published, result)
+
+    def _commit(
+        self,
+        request: ExecuteRequest,
+        digest: str,
+        new_document: dict[str, Any],
+        published: list[tuple[str, str, str, int]],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        revision_id = result["result_revision"]
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = self._prior(
+                connection, request.workspace_id, request.idempotency_key, digest
+            )
+            if previous is not None:
+                return previous
+            updated = connection.execute(
+                "UPDATE workspaces SET main_revision=? WHERE id=? AND main_revision=?",
+                (revision_id, request.workspace_id, request.expected_revision),
+            )
+            if updated.rowcount != 1:
+                raise EngineError("revision_conflict", "Main revision changed during execution")
+            connection.execute(
+                "INSERT INTO revisions VALUES (?,?,?,?)",
+                (
+                    revision_id,
+                    request.workspace_id,
+                    request.source_revision,
+                    json.dumps(new_document),
+                ),
+            )
+            for published_id, media_type, relative_path, size_bytes in published:
                 connection.execute(
-                    "INSERT INTO executions VALUES (?,?,?,?)",
-                    (request.workspace_id, request.idempotency_key, digest, json.dumps(result)),
+                    "INSERT OR IGNORE INTO artifacts VALUES (?,?,?,?,?,?)",
+                    (
+                        published_id,
+                        request.workspace_id,
+                        revision_id,
+                        media_type,
+                        relative_path,
+                        size_bytes,
+                    ),
                 )
-            return result
+            connection.execute(
+                "INSERT INTO executions VALUES (?,?,?,?)",
+                (request.workspace_id, request.idempotency_key, digest, json.dumps(result)),
+            )
+        return result
 
     def artifact(self, workspace_id: str, artifact_id: str) -> Path:
         with self._connect() as connection:
@@ -518,7 +692,10 @@ class Engine:
             if row is None:
                 raise EngineError("not_found", "Artifact does not exist")
             relative_path: str = row["relative_path"]
-            return self.root / relative_path
+            path = self.root / relative_path
+            if not path.exists() and self._artifact_source is not None:
+                return self._artifact_source / relative_path
+            return path
 
     def artifact_media_type(self, workspace_id: str, artifact_id: str) -> str:
         with self._connect() as connection:

@@ -19,7 +19,7 @@ or geometry framework.
   as an object is created or edited.
 - Applied operation records are retained in order and identify their output
   object. Operation IDs must be unique within a revision's history. This is not
-  yet a dependency graph or a general parametric rebuild implementation.
+  yet a dependency graph or a general parametric rebuild implementation in this slice; [16](16-parametric-rebuilds.md) adds bounded parameter-driven rebuilds.
 - `geometry.cad_translate`, version 1: `object_id`, optional backend
   `opencascade`, and `translation: {value: [dx, dy, dz], unit: "mm"}`. Components
   are finite and in `[-10000, 10000]`. This is a relative translation, applied

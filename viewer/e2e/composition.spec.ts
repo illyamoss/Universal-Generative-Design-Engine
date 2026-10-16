@@ -116,3 +116,55 @@ test("superseded requests cannot replace the newly selected scene", async ({ pag
   await handled;
   await expect(page.locator("#status")).toHaveText(`Revision ${current.revisionId} · 1 object`);
 });
+
+test("loads rebuilt parameterized geometry as a new revision", async ({ page, request }) => {
+  const scene = await createScene(request, 1);
+  let revisionId = scene.revisionId;
+  async function mutate(id: string, name: string, args: Record<string, unknown>) {
+    const response = await request.post("/api/execute", {
+      data: {
+        workspace_id: scene.workspaceId,
+        source_revision: revisionId,
+        expected_revision: revisionId,
+        target_pointer: "main",
+        idempotency_key: id,
+        operations: [{ id, name, version: 1, arguments: args }],
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+    const result = record(await response.json());
+    revisionId = text(result.result_revision);
+    return record(record(result.outputs)[id]);
+  }
+  await mutate("width", "document.set_parameter", {
+    name: "width",
+    definition: { value: 40, unit: "mm" },
+  });
+  const original = await mutate("bound", "geometry.box", {
+    size: { value: [{ parameter: "width" }, 10, 5], unit: "mm" },
+  });
+  await page.goto(`/#${scene.workspaceId}`);
+  await expect(page.locator("#status")).toHaveText(`Revision ${revisionId} · 2 objects`);
+  const loaded: string[] = [];
+  const errors: string[] = [];
+  page.on("response", (response) => {
+    if (response.url().includes("/artifacts/") && response.ok()) loaded.push(response.url());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  await mutate("widen", "document.set_parameter", {
+    name: "width",
+    definition: { value: 60, unit: "mm" },
+  });
+  const response = await request.get(
+    `/api/workspaces/${scene.workspaceId}/revisions/${revisionId}`,
+  );
+  const objects = record(record(await response.json()).document).objects;
+  if (!Array.isArray(objects)) throw new Error("Expected revision objects");
+  const rebuilt = record(objects[1]);
+  expect(rebuilt.id).toBe(original.object_id);
+  expect(rebuilt.preview_artifact_id).not.toBe(original.artifact_id);
+  await open(page, scene.workspaceId);
+  await expect(page.locator("#status")).toHaveText(`Revision ${revisionId} · 2 objects`);
+  expect(loaded.some((url) => url.endsWith(text(rebuilt.preview_artifact_id)))).toBeTruthy();
+  expect(errors).toEqual([]);
+});

@@ -29,6 +29,10 @@ cryptography==50.0.2
     # via pyjwt
 fastapi==0.143.3
     # via universal-generative-design-engine (pyproject.toml)
+flexcache==0.3
+    # via pint
+flexparser==0.4
+    # via pint
 h11==0.16.0
     # via
     #   httpcore
@@ -77,6 +81,10 @@ packaging==26.3
     # via pytest
 pathspec==1.1.1
     # via mypy
+pint==0.26.1
+    # via universal-generative-design-engine (pyproject.toml)
+platformdirs==4.13.3
+    # via pint
 pluggy==1.7.0
     # via pytest
 pycparser==3.11
@@ -124,10 +132,13 @@ typing-extensions==4.16.0
     # via
     #   anyio
     #   fastapi
+    #   flexcache
+    #   flexparser
     #   mcp
     #   mcp-types
     #   mypy
     #   opentelemetry-api
+    #   pint
     #   pydantic
     #   pydantic-core
     #   typing-inspection

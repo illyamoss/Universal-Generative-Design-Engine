@@ -1,6 +1,6 @@
 # 02 — Operations and MCP contracts
 
-Status: implementation contract v1; not implemented. Refines master specification section 4 and uses [design-document semantics](01-design-document.md). This defines the application interface; the pinned official SDK supplies MCP transport behavior.
+Status: implementation contract v1; generic single-operation execution, capability discovery, workspace/revision inspection and the qualified geometry operations are implemented. Parameter bindings and rebuilds follow [16](16-parametric-rebuilds.md). Atomic user batches, named alternatives, uploads and queued/cancellable jobs remain unimplemented. Refines master specification section 4 and uses [design-document semantics](01-design-document.md). This defines the application interface; the pinned official SDK supplies MCP transport behavior.
 
 ## Registry
 

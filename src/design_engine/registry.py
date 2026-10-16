@@ -6,6 +6,8 @@ from typing import Any
 from pydantic import BaseModel
 
 from design_engine.contracts import (
+    MAX_DESIGN_PARAMETERS,
+    MAX_PARAMETRIC_OPERATIONS,
     MAX_WORKSPACE_OBJECTS,
     BoxArguments,
     CadBooleanArguments,
@@ -16,9 +18,11 @@ from design_engine.contracts import (
     CadSphereArguments,
     CadTranslateArguments,
     CylinderArguments,
+    SetParameterArguments,
     SetWidthArguments,
     SphereArguments,
 )
+from design_engine.parameter_bindings import input_schema
 
 
 @dataclass(frozen=True)
@@ -35,12 +39,25 @@ class OperationDefinition:
             "backend": self.backend,
             "representation": self.representation,
             "status": "verified",
-            "limits": {"workspace_objects": MAX_WORKSPACE_OBJECTS},
-            "input_schema": self.input_model.model_json_schema(),
+            "limits": {
+                "workspace_objects": MAX_WORKSPACE_OBJECTS,
+                "named_parameters": MAX_DESIGN_PARAMETERS,
+                "parametric_modeling_operations": MAX_PARAMETRIC_OPERATIONS,
+            },
+            "input_schema": self.input_model.model_json_schema()
+            if self.name == "document.set_parameter"
+            else input_schema(self.input_model.model_json_schema()),
         }
 
 
 OPERATIONS = {
+    ("document.set_parameter", 1): OperationDefinition(
+        "document.set_parameter",
+        1,
+        SetParameterArguments,
+        backend="application",
+        representation="design_document",
+    ),
     ("geometry.cad_rotate", 1): OperationDefinition(
         "geometry.cad_rotate",
         1,

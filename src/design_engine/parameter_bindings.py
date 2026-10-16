@@ -1,0 +1,53 @@
+"""Numeric parameter references and matching public schema augmentation."""
+
+from typing import Any
+
+
+def resolve(value: Any, parameters: dict[str, Any], unit: str = "1") -> tuple[Any, set[str]]:
+    """Resolve references before the operation's ordinary typed validation."""
+    if isinstance(value, dict):
+        if "parameter" in value:
+            name = value["parameter"]
+            if set(value) != {"parameter"} or not isinstance(name, str) or name not in parameters:
+                raise ValueError("Parameter reference must identify a declared parameter")
+            quantity = parameters[name]
+            if quantity["unit"] != unit:
+                raise ValueError(f"Parameter {name} requires unit {unit}")
+            return quantity["value"], {name}
+        local_unit = value.get("unit", unit)
+        result = {}
+        dependencies: set[str] = set()
+        for key, item in value.items():
+            result[key], names = resolve(item, parameters, local_unit)
+            dependencies.update(names)
+        return result, dependencies
+    if isinstance(value, (list, tuple)):
+        items = [resolve(item, parameters, unit) for item in value]
+        return [item for item, _ in items], set().union(*(names for _, names in items))
+    return value, set()
+
+
+def input_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Permit a parameter reference at each numeric position, including shared definitions."""
+
+    def visit(value: Any) -> Any:
+        if isinstance(value, list):
+            return [visit(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if value.get("type") in ("number", "integer"):
+            return {
+                "anyOf": [
+                    value,
+                    {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {"parameter": {"type": "string", "minLength": 1}},
+                        "required": ["parameter"],
+                    },
+                ],
+            }
+        return {key: visit(item) for key, item in value.items()}
+
+    result: dict[str, Any] = visit(schema)
+    return result
