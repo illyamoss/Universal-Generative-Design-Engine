@@ -14,11 +14,12 @@ from pydantic import ValidationError
 
 from design_engine.adapters.manifold import BackendFailure, create_primitive
 from design_engine.adapters.opencascade import BackendFailure as OccBackendFailure
-from design_engine.adapters.opencascade import create_solid, stl_to_glb
+from design_engine.adapters.opencascade import InvalidGeometry, create_solid, stl_to_glb
 from design_engine.contracts import (
     BoxArguments,
     CadBoxArguments,
     CadCylinderArguments,
+    CadExtrudeArguments,
     CadSphereArguments,
     CylinderArguments,
     ExecuteRequest,
@@ -193,6 +194,18 @@ class Engine:
                 }
                 parameter_values = {}
                 object_id = self._id("obj")
+            elif operation.name == "geometry.cad_extrude":
+                extrusion = CadExtrudeArguments.model_validate(operation.arguments)
+                primitive = "cad_extrude"
+                cad_primitive = primitive
+                parameters = {"profile_mm": extrusion.profile, "height_mm": extrusion.height}
+                recorded_parameters = {
+                    "profile": [list(vertex) for vertex in extrusion.profile],
+                    "height": extrusion.height,
+                    "unit": "mm",
+                }
+                parameter_values = {}
+                object_id = self._id("obj")
             elif operation.name == "geometry.cad_sphere":
                 cad_sphere_arguments = CadSphereArguments.model_validate(operation.arguments)
                 primitive = "cad_sphere"
@@ -272,6 +285,8 @@ class Engine:
                     measurements = create_solid(cad_primitive, parameters, step, stl)
                     stl_to_glb(stl, preview)
                     artifact_payloads.append(("model/step", ".step", step.read_bytes()))
+            except InvalidGeometry as exc:
+                raise EngineError("invalid_input", str(exc)) from exc
             except (
                 BackendFailure,
                 OccBackendFailure,

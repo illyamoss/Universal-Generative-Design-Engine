@@ -19,8 +19,8 @@ jobs:
           .venv/bin/python -m pip install --no-deps -e .
       - name: Format and lint
         run: |
-          .venv/bin/ruff format --check src tests
-          .venv/bin/ruff check src tests
+          .venv/bin/ruff format --check src tests worker-envs/opencascade
+          .venv/bin/ruff check src tests worker-envs/opencascade
       - name: Types
         run: .venv/bin/mypy src
       - name: Real Manifold integration
@@ -49,7 +49,7 @@ jobs:
         env:
           UGDE_OCC_PYTHON: .data/native-workers/opencascade/bin/python
           UGDE_REQUIRE_OCC: '1'
-        run: .venv/bin/pytest -q tests/test_opencascade.py
+        run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py
 
   viewer:
     runs-on: ubuntu-latest

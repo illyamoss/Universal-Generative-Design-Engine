@@ -9,14 +9,17 @@ from typing import Any
 import OCC
 from OCC.Core.Bnd import Bnd_Box
 from OCC.Core.BRepBndLib import brepbndlib
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
 from OCC.Core.BRepCheck import BRepCheck_Analyzer
 from OCC.Core.BRepGProp import brepgprop
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.BRepPrimAPI import (
     BRepPrimAPI_MakeBox,
     BRepPrimAPI_MakeCylinder,
+    BRepPrimAPI_MakePrism,
     BRepPrimAPI_MakeSphere,
 )
+from OCC.Core.gp import gp_Pnt, gp_Vec
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.STEPControl import (
@@ -25,6 +28,7 @@ from OCC.Core.STEPControl import (
     STEPControl_Writer,
 )
 from OCC.Core.StlAPI import StlAPI_Writer
+from OCC.Core.TopAbs import TopAbs_SOLID
 
 TOLERANCE = 1e-6
 
@@ -47,10 +51,61 @@ def measure(shape: object) -> tuple[float, list[list[float]]]:
     return properties.Mass(), [list(values[:3]), list(values[3:])]
 
 
+def extrude_profile(parameters: dict[str, Any]) -> object:
+    profile, height = parameters["profile_mm"], parameters["height_mm"]
+    if (
+        not isinstance(profile, list)
+        or not 3 <= len(profile) <= 128
+        or any(
+            not isinstance(vertex, list)
+            or len(vertex) != 2
+            or any(
+                not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not -5000 <= value <= 5000
+                for value in vertex
+            )
+            for vertex in profile
+        )
+        or len({tuple(vertex) for vertex in profile}) != len(profile)
+    ):
+        raise ValueError("profile_mm requires 3–128 unique finite XY vertices in [-5000, 5000]")
+    if not isinstance(height, (int, float)) or not math.isfinite(height) or not 0 < height <= 10000:
+        raise ValueError("height_mm must be finite and in (0, 10000]")
+    points = [gp_Pnt(x, y, 0) for x, y in profile]
+    # Ask the native library about coincident endpoints; never let it skip an edge silently.
+    if any(
+        start.IsEqual(end, TOLERANCE)
+        for start, end in zip(points, points[1:] + points[:1], strict=True)
+    ):
+        raise ValueError("profile edge endpoints must be separated by more than 1e-6 mm")
+    polygon = BRepBuilderAPI_MakePolygon()
+    polygon.Add(points[0])
+    for point in points[1:]:
+        polygon.Add(point)
+        if not polygon.Added():
+            raise ValueError("OpenCASCADE rejected a profile vertex")
+    polygon.Close()
+    if not polygon.IsDone() or not polygon.Wire().Closed():
+        raise ValueError("OpenCASCADE could not close the profile")
+    face_builder = BRepBuilderAPI_MakeFace(polygon.Wire(), True)
+    if not face_builder.IsDone() or not BRepCheck_Analyzer(face_builder.Face()).IsValid():
+        raise ValueError("profile must be a simple, non-degenerate closed outline")
+    prism = BRepPrimAPI_MakePrism(face_builder.Face(), gp_Vec(0, 0, height))
+    if not prism.IsDone():
+        raise ValueError("OpenCASCADE could not extrude the profile")
+    solid = prism.Shape()
+    if solid.ShapeType() != TopAbs_SOLID or not BRepCheck_Analyzer(solid).IsValid():
+        raise ValueError("profile extrusion did not produce a valid solid")
+    return solid
+
+
 def main() -> None:
     request: dict[str, Any] = json.load(sys.stdin)
     primitive, parameters = request["primitive"], request["parameters"]
-    if primitive == "cad_box":
+    if primitive == "cad_extrude":
+        shape = extrude_profile(parameters)
+    elif primitive == "cad_box":
         dimensions = parameters["size_mm"]
         if len(dimensions) != 3 or any(
             not isinstance(item, (int, float))
@@ -125,4 +180,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as exc:
+        print(json.dumps({"error": {"code": "invalid_input", "message": str(exc)}}))
+        raise SystemExit(2) from None

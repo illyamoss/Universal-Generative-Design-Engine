@@ -13,6 +13,10 @@ class BackendFailure(Exception):
     """The OpenCASCADE worker failed or returned invalid output."""
 
 
+class InvalidGeometry(BackendFailure):
+    """The native worker rejected the supplied geometry."""
+
+
 def create_solid(
     primitive: str, parameters: dict[str, Any], step: Path, stl: Path
 ) -> dict[str, Any]:
@@ -37,19 +41,24 @@ def create_solid(
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise BackendFailure(f"OpenCASCADE worker could not complete: {exc}") from exc
-    if completed.returncode != 0:
-        raise BackendFailure(
-            f"OpenCASCADE worker exited with code {completed.returncode}: "
-            f"{completed.stderr[-2000:]}"
-        )
     measurements: dict[str, Any] | None = None
     for line in completed.stdout.splitlines():
         try:
             candidate = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(candidate, dict) and "volume_mm3" in candidate:
-            measurements = candidate
+        if isinstance(candidate, dict):
+            error = candidate.get("error")
+            if completed.returncode == 2 and isinstance(error, dict):
+                if error.get("code") == "invalid_input":
+                    raise InvalidGeometry(str(error.get("message", "Invalid geometry")))
+            if "volume_mm3" in candidate:
+                measurements = candidate
+    if completed.returncode != 0:
+        raise BackendFailure(
+            f"OpenCASCADE worker exited with code {completed.returncode}: "
+            f"{completed.stderr[-2000:]}"
+        )
     if measurements is None or not step.is_file() or not stl.is_file():
         raise BackendFailure("OpenCASCADE worker returned incomplete artifacts or measurements")
     return measurements

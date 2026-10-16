@@ -9,6 +9,7 @@ from design_engine.contracts import (
     BoxArguments,
     CadBoxArguments,
     CadCylinderArguments,
+    CadExtrudeArguments,
     CadSphereArguments,
     CylinderArguments,
     SetWidthArguments,
@@ -35,6 +36,13 @@ class OperationDefinition:
 
 
 OPERATIONS = {
+    ("geometry.cad_extrude", 1): OperationDefinition(
+        "geometry.cad_extrude",
+        1,
+        CadExtrudeArguments,
+        backend="opencascade",
+        representation="opencascade_brep",
+    ),
     ("geometry.box", 1): OperationDefinition("geometry.box", 1, BoxArguments),
     ("geometry.cad_box", 1): OperationDefinition(
         "geometry.cad_box",

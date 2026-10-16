@@ -1,6 +1,6 @@
 """Narrow public contracts for the first implemented slice."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -46,6 +46,23 @@ class CadCylinderArguments(StrictModel):
     unit: Literal["mm"]
 
 
+ProfileCoordinate = Annotated[float, Field(ge=-5000, le=5000, allow_inf_nan=False)]
+
+
+class CadExtrudeArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    profile: list[tuple[ProfileCoordinate, ProfileCoordinate]] = Field(min_length=3, max_length=128)
+    height: float = Field(gt=0, le=10000, allow_inf_nan=False)
+    unit: Literal["mm"]
+
+    @field_validator("profile")
+    @classmethod
+    def unique_vertices(cls, vertices: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        if len(set(vertices)) != len(vertices):
+            raise ValueError("profile vertices must be unique; closure is implicit")
+        return vertices
+
+
 class SphereArguments(StrictModel):
     backend: Literal["manifold3d"] = "manifold3d"
     radius: float = Field(gt=0, le=5000, allow_inf_nan=False)
@@ -72,6 +89,7 @@ class Operation(StrictModel):
         "geometry.cad_box",
         "geometry.cad_sphere",
         "geometry.cad_cylinder",
+        "geometry.cad_extrude",
         "geometry.sphere",
         "geometry.cylinder",
         "document.set_width",
