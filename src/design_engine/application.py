@@ -12,8 +12,14 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from design_engine.adapters.manifold import BackendFailure, create_box
-from design_engine.contracts import BoxArguments, ExecuteRequest, SetWidthArguments
+from design_engine.adapters.manifold import BackendFailure, create_primitive
+from design_engine.contracts import (
+    BoxArguments,
+    CylinderArguments,
+    ExecuteRequest,
+    SetWidthArguments,
+    SphereArguments,
+)
 from design_engine.registry import OPERATIONS
 
 
@@ -154,27 +160,70 @@ class Engine:
         if (operation.name, operation.version) not in OPERATIONS:
             raise EngineError("unsupported_operation", "Operation version is unavailable")
         document: dict[str, Any] = source["document"]
+        primitive: str
+        parameters: dict[str, Any]
+        recorded_parameters: dict[str, Any]
+        parameter_values: dict[str, float]
+        object_id: str
         try:
             if operation.name == "geometry.box":
-                arguments = BoxArguments.model_validate(operation.arguments)
-                size = arguments.size.value
+                box_arguments = BoxArguments.model_validate(operation.arguments)
+                primitive = "box"
+                parameters = {"size_mm": box_arguments.size.value}
+                recorded_parameters = {
+                    "size_mm": list(box_arguments.size.value),
+                    "unit": "mm",
+                }
+                parameter_values = {"width": box_arguments.size.value[0]}
+                object_id = self._id("obj")
+            elif operation.name == "geometry.sphere":
+                sphere_arguments = SphereArguments.model_validate(operation.arguments)
+                primitive = "sphere"
+                parameters = {"radius_mm": sphere_arguments.radius}
+                recorded_parameters = {"radius": sphere_arguments.radius, "unit": "mm"}
+                parameter_values = {"radius": sphere_arguments.radius}
+                object_id = self._id("obj")
+            elif operation.name == "geometry.cylinder":
+                cylinder_arguments = CylinderArguments.model_validate(operation.arguments)
+                primitive = "cylinder"
+                parameters = {
+                    "radius_mm": cylinder_arguments.radius,
+                    "height_mm": cylinder_arguments.height,
+                }
+                recorded_parameters = {
+                    "radius": cylinder_arguments.radius,
+                    "height": cylinder_arguments.height,
+                    "unit": "mm",
+                }
+                parameter_values = {
+                    "radius": cylinder_arguments.radius,
+                    "height": cylinder_arguments.height,
+                }
                 object_id = self._id("obj")
             else:
                 change = SetWidthArguments.model_validate(operation.arguments)
                 objects: list[dict[str, Any]] = document["objects"]
                 if len(objects) != 1 or objects[0]["id"] != change.object_id:
                     raise EngineError("not_found", "Object does not exist in source revision")
+                if objects[0].get("primitive") != "box":
+                    raise EngineError(
+                        "unsupported_operation", "document.set_width only supports boxes"
+                    )
                 object_id = change.object_id
                 old_size: list[float] = objects[0]["size_mm"]
+                primitive = "box"
                 size = (change.width, old_size[1], old_size[2])
+                parameters = {"size_mm": size}
+                recorded_parameters = {"size_mm": list(size), "unit": "mm"}
+                parameter_values = {"width": change.width}
         except ValidationError as exc:
             raise EngineError("invalid_input", str(exc)) from exc
-        if operation.name == "geometry.box" and document["objects"]:
-            raise EngineError("invalid_input", "First slice supports one object per workspace")
+        if operation.name.startswith("geometry.") and document["objects"]:
+            raise EngineError("invalid_input", "Current slices support one object per workspace")
         with tempfile.TemporaryDirectory(prefix="ugde-") as temporary:
             preview = Path(temporary) / "preview.glb"
             try:
-                measurements = create_box(size, preview)
+                measurements = create_primitive(primitive, parameters, preview)
             except (BackendFailure, subprocess.TimeoutExpired) as exc:
                 raise EngineError("backend_failure", str(exc)) from exc
             data = preview.read_bytes()
@@ -187,19 +236,28 @@ class Engine:
                 os.replace(temporary_artifact, artifact_path)
             revision_id = self._id("rev")
             new_document = json.loads(json.dumps(document))
-            new_document["parameters"]["width"] = {"value": size[0], "unit": "mm"}
+            for name, value in parameter_values.items():
+                new_document["parameters"][name] = {"value": value, "unit": "mm"}
+            bounds = measurements["bounds_mm"]
+            size_mm = [bounds[1][axis] - bounds[0][axis] for axis in range(3)]
             new_document["objects"] = [
                 {
                     "id": object_id,
-                    "label": "Box",
+                    "label": primitive.title(),
+                    "primitive": primitive,
                     "representation": "manifold_mesh",
-                    "size_mm": list(size),
+                    "size_mm": size_mm,
                     "preview_artifact_id": artifact_id,
                     "measurements": measurements,
                 }
             ]
             new_document["operations"] = [
-                {"id": operation.id, "name": "geometry.box", "version": 1, "size_mm": list(size)}
+                {
+                    "id": operation.id,
+                    "name": operation.name,
+                    "version": 1,
+                    "parameters": recorded_parameters,
+                }
             ]
             result = {
                 "status": "succeeded",

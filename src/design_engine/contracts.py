@@ -28,6 +28,19 @@ class BoxArguments(StrictModel):
     size: LengthVector
 
 
+class SphereArguments(StrictModel):
+    backend: Literal["manifold3d"] = "manifold3d"
+    radius: float = Field(gt=0, le=5000, allow_inf_nan=False)
+    unit: Literal["mm"]
+
+
+class CylinderArguments(StrictModel):
+    backend: Literal["manifold3d"] = "manifold3d"
+    radius: float = Field(gt=0, le=5000, allow_inf_nan=False)
+    height: float = Field(gt=0, le=10000, allow_inf_nan=False)
+    unit: Literal["mm"]
+
+
 class SetWidthArguments(StrictModel):
     object_id: str
     width: float = Field(gt=0, le=10000, allow_inf_nan=False)
@@ -36,7 +49,12 @@ class SetWidthArguments(StrictModel):
 
 class Operation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
-    name: Literal["geometry.box", "document.set_width"]
+    name: Literal[
+        "geometry.box",
+        "geometry.sphere",
+        "geometry.cylinder",
+        "document.set_width",
+    ]
     version: Literal[1]
     arguments: dict[str, object]
 

@@ -10,13 +10,14 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 - [Assemblies, physics and optimization](docs/specifications/05-assemblies-physics-and-optimization.md)
 - [Manufacturing and export](docs/specifications/06-manufacturing-and-export.md)
 - [First vertical slice](docs/specifications/07-first-vertical-slice.md)
+- [Primitive expansion slice](docs/specifications/08-primitive-expansion.md)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
 - [Original user specification](docs/reference/original-master-specification.md)
 
 The full original engineering scope and named technology stack are retained, with Blender added for artistic modeling, characters and presentation. Custom code is limited to integration, state, contracts, declarative recipes, orchestration, and verification. Numerical and geometry algorithms remain library responsibilities.
 
-Current status: the first Manifold-backed geometry slice is implemented and verified, including real worker-crash cleanup and retry. It creates and revises one box per workspace, records immutable revisions and measurements, and produces a GLB preview. OpenCASCADE and PyVista snapshots remain unverified; the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain specified but unimplemented.
+Current status: Manifold-backed box, sphere and cylinder creation is implemented and verified. Workspaces retain immutable revisions and measurements, export GLB previews, and recover from a real worker crash with a safe retry. OpenCASCADE and PyVista snapshots remain unverified; the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain specified but unimplemented.
 
 ## Local Python environment
 

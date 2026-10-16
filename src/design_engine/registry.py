@@ -5,7 +5,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from design_engine.contracts import BoxArguments, SetWidthArguments
+from design_engine.contracts import (
+    BoxArguments,
+    CylinderArguments,
+    SetWidthArguments,
+    SphereArguments,
+)
 
 
 @dataclass(frozen=True)
@@ -28,5 +33,7 @@ class OperationDefinition:
 
 OPERATIONS = {
     ("geometry.box", 1): OperationDefinition("geometry.box", 1, BoxArguments),
+    ("geometry.sphere", 1): OperationDefinition("geometry.sphere", 1, SphereArguments),
+    ("geometry.cylinder", 1): OperationDefinition("geometry.cylinder", 1, CylinderArguments),
     ("document.set_width", 1): OperationDefinition("document.set_width", 1, SetWidthArguments),
 }

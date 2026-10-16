@@ -54,11 +54,18 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     @mcp.tool()
     def engine_generate_primitive(request: ExecuteRequest) -> dict[str, Any]:
-        """Create the qualified box primitive through the shared operation path."""
-        if request.operations[0].name != "geometry.box":
+        """Create a qualified Manifold primitive through the shared operation path."""
+        if request.operations[0].name not in {
+            "geometry.box",
+            "geometry.sphere",
+            "geometry.cylinder",
+        }:
             return {
                 "status": "failed",
-                "error": {"code": "invalid_input", "message": "Expected geometry.box"},
+                "error": {
+                    "code": "invalid_input",
+                    "message": "Expected geometry.box, geometry.sphere, or geometry.cylinder",
+                },
             }
         return engine_execute(request)
 

@@ -9,10 +9,19 @@ import manifold3d  # type: ignore[import-not-found]  # Native extension has no t
 import trimesh
 
 
-def create_box(size_mm: tuple[float, float, float], output: Path) -> dict[str, Any]:
-    solid = manifold3d.Manifold.cube(size_mm)
+def create_primitive(primitive: str, parameters: dict[str, Any], output: Path) -> dict[str, Any]:
+    if primitive == "box":
+        solid = manifold3d.Manifold.cube(parameters["size_mm"])
+    elif primitive == "sphere":
+        solid = manifold3d.Manifold.sphere(parameters["radius_mm"], circular_segments=64)
+    elif primitive == "cylinder":
+        solid = manifold3d.Manifold.cylinder(
+            parameters["height_mm"], parameters["radius_mm"], circular_segments=64
+        )
+    else:
+        raise ValueError(f"Unsupported Manifold primitive: {primitive}")
     if solid.is_empty() or solid.num_tri() == 0:
-        raise ValueError("The native backend produced an empty box")
+        raise ValueError("The native backend produced empty geometry")
     mesh = solid.to_mesh()
     # glTF uses meters; the authoritative dimensions and measurements remain in mm.
     vertices = mesh.vert_properties[:, :3] / 1000.0
@@ -21,9 +30,10 @@ def create_box(size_mm: tuple[float, float, float], output: Path) -> dict[str, A
     if not isinstance(exported, bytes):
         raise ValueError("GLB writer did not return binary data")
     output.write_bytes(exported)
+    bounds = solid.bounding_box()
     return {
         "volume_mm3": solid.volume(),
-        "bounds_mm": [[0.0, 0.0, 0.0], list(size_mm)],
+        "bounds_mm": [[bounds[0], bounds[1], bounds[2]], [bounds[3], bounds[4], bounds[5]]],
         "triangle_count": solid.num_tri(),
         "backend": "manifold3d",
         "backend_version": "3.5.4",
@@ -32,7 +42,9 @@ def create_box(size_mm: tuple[float, float, float], output: Path) -> dict[str, A
 
 def main() -> None:
     request = json.load(sys.stdin)
-    result = create_box(tuple(request["size_mm"]), Path(request["output_path"]))
+    result = create_primitive(
+        request["primitive"], request["parameters"], Path(request["output_path"])
+    )
     print(json.dumps(result))
 
 

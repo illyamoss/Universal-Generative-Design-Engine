@@ -121,6 +121,80 @@ def test_invalid_input_does_not_advance_revision(tmp_path: Path) -> None:
     assert engine.workspace(workspace_id)["main_revision"] == revision_id
 
 
+@pytest.mark.parametrize(
+    ("operation", "analytic_volume", "expected_extents", "relative_tolerance"),
+    [
+        (
+            {
+                "id": "sphere",
+                "name": "geometry.sphere",
+                "version": 1,
+                "arguments": {"radius": 10, "unit": "mm"},
+            },
+            4 * 3.141592653589793 * 10**3 / 3,
+            [0.02, 0.02, 0.02],
+            0.02,
+        ),
+        (
+            {
+                "id": "cylinder",
+                "name": "geometry.cylinder",
+                "version": 1,
+                "arguments": {"radius": 10, "height": 20, "unit": "mm"},
+            },
+            3.141592653589793 * 10**2 * 20,
+            [0.02, 0.02, 0.02],
+            0.01,
+        ),
+    ],
+)
+def test_native_sphere_and_cylinder(
+    tmp_path: Path,
+    operation: dict[str, object],
+    analytic_volume: float,
+    expected_extents: list[float],
+    relative_tolerance: float,
+) -> None:
+    engine = Engine(tmp_path)
+    workspace = engine.create_workspace("start")
+    workspace_id, revision_id = workspace["workspace_id"], workspace["result_revision"]
+    result = engine.execute(request(workspace_id, revision_id, "primitive", operation))
+    measurements = result["outputs"][operation["id"]]["measurements"]
+    assert measurements["volume_mm3"] == pytest.approx(analytic_volume, rel=relative_tolerance)
+    assert measurements["backend"] == "manifold3d"
+    document = engine.revision(workspace_id, result["result_revision"])["document"]
+    artifact_id = document["objects"][0]["preview_artifact_id"]
+    artifact = engine.artifact(workspace_id, artifact_id)
+    preview = trimesh.load(artifact, force="mesh")
+    assert preview.extents == pytest.approx(expected_extents)
+    with TestClient(build_app(tmp_path / "capability")) as client:
+        capability = client.get("/api/capabilities").json()[operation["name"]]
+    assert capability["status"] == "verified"
+    assert "unit" in capability["input_schema"]["properties"]
+
+
+def test_invalid_sphere_does_not_publish(tmp_path: Path) -> None:
+    engine = Engine(tmp_path)
+    workspace = engine.create_workspace("start")
+    workspace_id, revision_id = workspace["workspace_id"], workspace["result_revision"]
+    invalid = request(
+        workspace_id,
+        revision_id,
+        "bad-sphere",
+        {
+            "id": "sphere",
+            "name": "geometry.sphere",
+            "version": 1,
+            "arguments": {"radius": 0, "unit": "mm"},
+        },
+    )
+    with pytest.raises(EngineError) as failure:
+        engine.execute(invalid)
+    assert failure.value.code == "invalid_input"
+    assert engine.workspace(workspace_id)["main_revision"] == revision_id
+    assert not list((tmp_path / "artifacts").iterdir())
+
+
 def test_killed_worker_cleans_staging_and_retries_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

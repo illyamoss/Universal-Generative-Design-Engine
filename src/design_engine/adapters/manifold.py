@@ -12,11 +12,13 @@ class BackendFailure(Exception):
     pass
 
 
-def create_box(size_mm: tuple[float, float, float], output: Path) -> dict[str, Any]:
+def create_primitive(primitive: str, parameters: dict[str, Any], output: Path) -> dict[str, Any]:
     environment = dict(os.environ)
     process = subprocess.run(
         [sys.executable, "-m", "design_engine.workers.geometry"],
-        input=json.dumps({"size_mm": size_mm, "output_path": str(output)}),
+        input=json.dumps(
+            {"primitive": primitive, "parameters": parameters, "output_path": str(output)}
+        ),
         text=True,
         capture_output=True,
         timeout=30,
