@@ -6,6 +6,8 @@ Implementation follows [engineering standards](../engineering-standards.md); rep
 
 Detailed contracts: [design document and revisions](01-design-document.md), [operations and MCP](02-operation-contracts.md). They refine this baseline; backend integration, inspection/delivery and analysis specs follow when their implementation slices need them.
 
+Subsystem specifications: [geometry and CAD](03-geometry-backends.md), [artistic scenes and viewer](04-artistic-scenes-and-viewer.md), [assemblies, physics and optimization](05-assemblies-physics-and-optimization.md), and [manufacturing and export](06-manufacturing-and-export.md). The [first vertical slice](07-first-vertical-slice.md) defines the first implementation boundary. These specs preserve the complete product scope while sequencing implementation.
+
 ## 1. Purpose and boundaries
 
 An external multimodal agent creates and presents mechanical objects, organic shapes, faces, characters, props, environments and complete 3D scenes through MCP. It can evaluate engineering physics, explore alternatives, inspect results, and deliver editable assets, renders, animations and manufacturing geometry. A minimal orbital viewer shows the same design and results.
