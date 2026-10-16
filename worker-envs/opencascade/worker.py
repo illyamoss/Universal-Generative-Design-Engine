@@ -8,6 +8,7 @@ from typing import Any
 
 import OCC
 from OCC.Core.Bnd import Bnd_Box
+from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCC.Core.BRepBndLib import brepbndlib
 from OCC.Core.BRepBuilderAPI import (
     BRepBuilderAPI_MakeFace,
@@ -32,9 +33,67 @@ from OCC.Core.STEPControl import (
     STEPControl_Writer,
 )
 from OCC.Core.StlAPI import StlAPI_Writer
-from OCC.Core.TopAbs import TopAbs_SOLID
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
+from OCC.Core.TopExp import TopExp_Explorer
 
 TOLERANCE = 1e-6
+
+
+class EmptyResult(ValueError):
+    """No volumetric solid exists for the requested operation."""
+
+
+def solid_count(shape: object) -> int:
+    explorer = TopExp_Explorer(shape, TopAbs_SOLID)
+    count = 0
+    while explorer.More():
+        count += 1
+        explorer.Next()
+    return count
+
+
+def has_free_geometry(shape: object) -> bool:
+    return any(
+        TopExp_Explorer(shape, kind, TopAbs_SOLID).More()
+        for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX)
+    )
+
+
+def read_step(path: str) -> object:
+    reader = STEPControl_Reader()
+    if reader.ReadFile(path) != IFSelect_RetDone or reader.TransferRoots() == 0:
+        raise RuntimeError("OpenCASCADE could not read the managed STEP source")
+    shape = reader.OneShape()
+    if (
+        shape.IsNull()
+        or solid_count(shape) == 0
+        or has_free_geometry(shape)
+        or not BRepCheck_Analyzer(shape).IsValid()
+    ):
+        raise RuntimeError("Managed STEP source must contain valid volumetric solids only")
+    return shape
+
+
+def boolean_shape(parameters: dict[str, Any]) -> object:
+    builders = {
+        "union": BRepAlgoAPI_Fuse,
+        "difference": BRepAlgoAPI_Cut,
+        "intersection": BRepAlgoAPI_Common,
+    }
+    mode = parameters["mode"]
+    if mode not in builders:
+        raise ValueError("Boolean mode must be union, difference, or intersection")
+    target = read_step(parameters["target_step_path"])
+    tool = read_step(parameters["tool_step_path"])
+    operation = builders[mode](target, tool)
+    if not operation.IsDone():
+        raise RuntimeError("OpenCASCADE Boolean operation did not complete")
+    shape = operation.Shape()
+    if shape.IsNull() or solid_count(shape) == 0:
+        raise EmptyResult("Boolean operation produced no volumetric solid; operands are unchanged")
+    if has_free_geometry(shape):
+        raise ValueError("Boolean result contains unsupported lower-dimensional geometry")
+    return shape
 
 
 def opencascade_version() -> str:
@@ -107,7 +166,9 @@ def extrude_profile(parameters: dict[str, Any]) -> object:
 def main() -> None:
     request: dict[str, Any] = json.load(sys.stdin)
     primitive, parameters = request["primitive"], request["parameters"]
-    if primitive == "cad_translate":
+    if primitive == "cad_boolean":
+        shape = boolean_shape(parameters)
+    elif primitive == "cad_translate":
         translation = parameters["translation_mm"]
         if len(translation) != 3 or any(
             not isinstance(value, (int, float))
@@ -116,15 +177,10 @@ def main() -> None:
             for value in translation
         ):
             raise ValueError("translation_mm requires three finite components in [-10000, 10000]")
-        source = STEPControl_Reader()
-        if (
-            source.ReadFile(parameters["source_step_path"]) != IFSelect_RetDone
-            or source.TransferRoots() == 0
-        ):
-            raise RuntimeError("OpenCASCADE could not read the managed STEP source")
+        source = read_step(parameters["source_step_path"])
         transform = gp_Trsf()
         transform.SetTranslation(gp_Vec(*translation))
-        moved = BRepBuilderAPI_Transform(source.OneShape(), transform, True)
+        moved = BRepBuilderAPI_Transform(source, transform, True)
         if not moved.IsDone():
             raise RuntimeError("OpenCASCADE could not translate the solid")
         shape = moved.Shape()
@@ -166,6 +222,9 @@ def main() -> None:
         raise ValueError(f"Unsupported OpenCASCADE primitive: {primitive}")
     step_path, stl_path = Path(request["step_path"]), Path(request["stl_path"])
     volume, bounds = measure(shape)
+    count = solid_count(shape)
+    if count == 0 or not math.isfinite(volume) or volume <= 0:
+        raise RuntimeError("OpenCASCADE returned no valid positive-volume solid")
     if primitive == "cad_translate" and any(
         abs(value) > 10000 + TOLERANCE for point in bounds for value in point
     ):
@@ -179,10 +238,15 @@ def main() -> None:
     if reader.ReadFile(str(step_path)) != IFSelect_RetDone or reader.TransferRoots() == 0:
         raise RuntimeError("OpenCASCADE failed to reload STEP")
     reloaded_volume, reloaded_bounds = measure(reader.OneShape())
-    if not math.isclose(reloaded_volume, volume, abs_tol=TOLERANCE) or any(
-        not math.isclose(actual, expected, abs_tol=TOLERANCE)
-        for actual_pair, expected_pair in zip(reloaded_bounds, bounds, strict=True)
-        for actual, expected in zip(actual_pair, expected_pair, strict=True)
+    if (
+        solid_count(reader.OneShape()) != count
+        or has_free_geometry(reader.OneShape())
+        or not math.isclose(reloaded_volume, volume, abs_tol=TOLERANCE)
+        or any(
+            not math.isclose(actual, expected, abs_tol=TOLERANCE)
+            for actual_pair, expected_pair in zip(reloaded_bounds, bounds, strict=True)
+            for actual, expected in zip(actual_pair, expected_pair, strict=True)
+        )
     ):
         raise RuntimeError("STEP round-trip changed the solid measurements")
 
@@ -198,6 +262,7 @@ def main() -> None:
         json.dumps(
             {
                 "volume_mm3": volume,
+                "solid_count": count,
                 "bounds_mm": bounds,
                 "backend": "opencascade",
                 "pythonocc_version": getattr(OCC, "VERSION", "unknown"),
@@ -211,6 +276,12 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
+    except EmptyResult as exc:
+        print(json.dumps({"error": {"code": "empty_result", "message": str(exc)}}))
+        raise SystemExit(2) from None
+    except RuntimeError as exc:
+        print(json.dumps({"error": {"code": "backend_failure", "message": str(exc)}}))
+        raise SystemExit(1) from None
     except ValueError as exc:
         print(json.dumps({"error": {"code": "invalid_input", "message": str(exc)}}))
         raise SystemExit(2) from None

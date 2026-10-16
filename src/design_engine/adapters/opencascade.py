@@ -1,12 +1,15 @@
 """Subprocess boundary for the isolated OpenCASCADE worker."""
 
 import json
+import logging
 import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import trimesh
+
+logger = logging.getLogger(__name__)
 
 
 class BackendFailure(Exception):
@@ -15,6 +18,10 @@ class BackendFailure(Exception):
 
 class InvalidGeometry(BackendFailure):
     """The native worker rejected the supplied geometry."""
+
+
+class EmptyResult(InvalidGeometry):
+    """A requested operation produced no volumetric solid."""
 
 
 def create_solid(
@@ -49,16 +56,42 @@ def create_solid(
             continue
         if isinstance(candidate, dict):
             error = candidate.get("error")
+            if (
+                completed.returncode == 1
+                and isinstance(error, dict)
+                and error.get("code") == "backend_failure"
+            ):
+                message = str(error.get("message", "OpenCASCADE operation failed"))
+                diagnostic = completed.stderr[-2000:] or completed.stdout[-2000:]
+                logger.error(
+                    "OpenCASCADE operation failed: %s",
+                    diagnostic,
+                    extra={
+                        "operation": primitive,
+                        "backend": "opencascade",
+                        "diagnostic": diagnostic,
+                    },
+                )
+                raise BackendFailure(message)
             if completed.returncode == 2 and isinstance(error, dict):
+                if error.get("code") == "empty_result":
+                    raise EmptyResult(str(error.get("message", "No volumetric result")))
                 if error.get("code") == "invalid_input":
                     raise InvalidGeometry(str(error.get("message", "Invalid geometry")))
             if "volume_mm3" in candidate:
                 measurements = candidate
     if completed.returncode != 0:
-        raise BackendFailure(
-            f"OpenCASCADE worker exited with code {completed.returncode}: "
-            f"{completed.stderr[-2000:]}"
+        logger.error(
+            "OpenCASCADE worker failed: %s",
+            completed.stderr[-2000:],
+            extra={
+                "operation": primitive,
+                "backend": "opencascade",
+                "returncode": completed.returncode,
+                "diagnostic": completed.stderr[-2000:],
+            },
         )
+        raise BackendFailure(f"OpenCASCADE worker exited with code {completed.returncode}")
     if measurements is None or not step.is_file() or not stl.is_file():
         raise BackendFailure("OpenCASCADE worker returned incomplete artifacts or measurements")
     return measurements

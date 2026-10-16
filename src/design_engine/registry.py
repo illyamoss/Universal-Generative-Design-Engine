@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from design_engine.contracts import (
     MAX_WORKSPACE_OBJECTS,
     BoxArguments,
+    CadBooleanArguments,
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
@@ -39,6 +40,13 @@ class OperationDefinition:
 
 
 OPERATIONS = {
+    ("geometry.cad_boolean", 1): OperationDefinition(
+        "geometry.cad_boolean",
+        1,
+        CadBooleanArguments,
+        backend="opencascade",
+        representation="opencascade_brep",
+    ),
     ("geometry.cad_translate", 1): OperationDefinition(
         "geometry.cad_translate",
         1,

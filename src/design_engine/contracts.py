@@ -1,8 +1,8 @@
 """Narrow public contracts for the first implemented slice."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_WORKSPACE_OBJECTS = 64
 
@@ -98,6 +98,19 @@ class CadTranslateArguments(StrictModel):
     translation: TranslationVector
 
 
+class CadBooleanArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    target_id: str = Field(min_length=1)
+    tool_id: str = Field(min_length=1)
+    mode: Literal["union", "difference", "intersection"]
+
+    @model_validator(mode="after")
+    def distinct_operands(self) -> Self:
+        if self.target_id == self.tool_id:
+            raise ValueError("target_id and tool_id must identify distinct objects")
+        return self
+
+
 class Operation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
     name: Literal[
@@ -107,6 +120,7 @@ class Operation(StrictModel):
         "geometry.cad_cylinder",
         "geometry.cad_extrude",
         "geometry.cad_translate",
+        "geometry.cad_boolean",
         "geometry.sphere",
         "geometry.cylinder",
         "document.set_width",

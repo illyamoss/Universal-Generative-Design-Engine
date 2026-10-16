@@ -49,7 +49,7 @@ jobs:
         env:
           UGDE_OCC_PYTHON: .data/native-workers/opencascade/bin/python
           UGDE_REQUIRE_OCC: '1'
-        run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py tests/test_composition.py
+        run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py tests/test_composition.py tests/test_cad_boolean.py
 
   viewer:
     runs-on: ubuntu-latest

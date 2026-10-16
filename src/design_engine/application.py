@@ -14,10 +14,16 @@ from pydantic import ValidationError
 
 from design_engine.adapters.manifold import BackendFailure, create_primitive
 from design_engine.adapters.opencascade import BackendFailure as OccBackendFailure
-from design_engine.adapters.opencascade import InvalidGeometry, create_solid, stl_to_glb
+from design_engine.adapters.opencascade import (
+    EmptyResult,
+    InvalidGeometry,
+    create_solid,
+    stl_to_glb,
+)
 from design_engine.contracts import (
     MAX_WORKSPACE_OBJECTS,
     BoxArguments,
+    CadBooleanArguments,
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
@@ -171,7 +177,11 @@ class Engine:
         objects: list[dict[str, Any]] = document["objects"]
         if any(item["id"] == operation.id for item in document["operations"]):
             raise EngineError("invalid_input", "Operation ID already exists in source revision")
-        creates_object = operation.name not in {"document.set_width", "geometry.cad_translate"}
+        creates_object = operation.name not in {
+            "document.set_width",
+            "geometry.cad_translate",
+            "geometry.cad_boolean",
+        }
         if creates_object and len(objects) >= MAX_WORKSPACE_OBJECTS:
             raise EngineError("invalid_input", "Workspace object limit is 64")
         primitive: str
@@ -180,9 +190,42 @@ class Engine:
         parameter_values: dict[str, float]
         cad_primitive: str | None = None
         target: dict[str, Any] | None = None
+        consumed_id: str | None = None
         object_id: str
         try:
-            if operation.name == "geometry.cad_translate":
+            if operation.name == "geometry.cad_boolean":
+                boolean = CadBooleanArguments.model_validate(operation.arguments)
+                target = next((item for item in objects if item["id"] == boolean.target_id), None)
+                tool = next((item for item in objects if item["id"] == boolean.tool_id), None)
+                if target is None or tool is None:
+                    raise EngineError(
+                        "not_found", "Boolean operands must exist in the source revision"
+                    )
+                if any(item["representation"] != "opencascade_brep" for item in (target, tool)):
+                    raise EngineError(
+                        "unsupported_operation", "CAD booleans require two OpenCASCADE objects"
+                    )
+                object_id, consumed_id = boolean.target_id, boolean.tool_id
+                primitive = "cad_boolean"
+                cad_primitive = primitive
+                parameters = {
+                    "target_step_path": str(
+                        self.artifact(request.workspace_id, target["native_artifact_id"])
+                    ),
+                    "tool_step_path": str(
+                        self.artifact(request.workspace_id, tool["native_artifact_id"])
+                    ),
+                    "mode": boolean.mode,
+                }
+                recorded_parameters = {
+                    "mode": boolean.mode,
+                    "target_id": boolean.target_id,
+                    "tool_id": boolean.tool_id,
+                    "target_native_artifact_id": target["native_artifact_id"],
+                    "tool_native_artifact_id": tool["native_artifact_id"],
+                }
+                parameter_values = {}
+            elif operation.name == "geometry.cad_translate":
                 placement = CadTranslateArguments.model_validate(operation.arguments)
                 target = next((item for item in objects if item["id"] == placement.object_id), None)
                 if target is None:
@@ -315,6 +358,8 @@ class Engine:
                     measurements = create_solid(cad_primitive, parameters, step, stl)
                     stl_to_glb(stl, preview)
                     artifact_payloads.append(("model/step", ".step", step.read_bytes()))
+            except EmptyResult as exc:
+                raise EngineError("empty_result", str(exc)) from exc
             except InvalidGeometry as exc:
                 raise EngineError("invalid_input", str(exc)) from exc
             except (
@@ -369,6 +414,7 @@ class Engine:
                 new_document["objects"] = [
                     updated_object if item["id"] == object_id else item
                     for item in new_document["objects"]
+                    if item["id"] != consumed_id
                 ]
             new_document["operations"].append(
                 {
@@ -388,6 +434,7 @@ class Engine:
                 "outputs": {
                     operation.id: {
                         "object_id": object_id,
+                        **({"removed_object_ids": [consumed_id]} if consumed_id else {}),
                         "artifact_id": artifact_id,
                         **(
                             {"native_artifact_id": native_artifact_id} if native_artifact_id else {}
