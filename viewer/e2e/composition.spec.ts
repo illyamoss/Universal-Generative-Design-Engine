@@ -226,3 +226,60 @@ test("keeps main until an alternative is promoted, then loads its preview", asyn
   );
   expect(original.ok()).toBeTruthy();
 });
+
+test("loads the final complete batch revision and its current previews", async ({
+  page,
+  request,
+}) => {
+  const scene = await createScene(request, 0);
+  const response = await request.post("/api/execute", {
+    data: {
+      workspace_id: scene.workspaceId,
+      source_revision: scene.revisionId,
+      expected_revision: scene.revisionId,
+      target_pointer: "main",
+      idempotency_key: "batch",
+      operations: [
+        {
+          id: "first",
+          name: "geometry.box",
+          version: 1,
+          arguments: { size: { value: [20, 10, 5], unit: "mm" } },
+        },
+        {
+          id: "widen",
+          name: "document.set_width",
+          version: 1,
+          arguments: {
+            object_id: { result: "first", output: "object" },
+            width: 30,
+            unit: "mm",
+          },
+        },
+        {
+          id: "second",
+          name: "geometry.sphere",
+          version: 1,
+          arguments: { radius: 3, unit: "mm" },
+        },
+      ],
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const result = record(await response.json());
+  const outputs = record(result.outputs);
+  const loaded: string[] = [];
+  const errors: string[] = [];
+  page.on("response", (item) => {
+    if (item.url().includes("/artifacts/") && item.ok()) loaded.push(item.url());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`/#${scene.workspaceId}`);
+  await expect(page.locator("#status")).toHaveText(
+    `Revision ${text(result.result_revision)} · 2 objects`,
+  );
+  for (const id of ["widen", "second"])
+    expect(loaded.some((url) => url.endsWith(text(record(outputs[id]).artifact_id)))).toBeTruthy();
+  expect(loaded.some((url) => url.endsWith(text(record(outputs.first).artifact_id)))).toBeFalsy();
+  expect(errors).toEqual([]);
+});

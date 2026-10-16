@@ -9,7 +9,7 @@ or geometry framework.
 
 - Existing creation operations append an object, preserving every existing
   object and artifact reference. A workspace supports at most 64 objects.
-  Requests still contain one operation; batches are a later slice.
+  This initial slice accepts one operation; [18](18-atomic-operation-batches.md) subsequently adds atomic batches.
 - `document.set_width` finds its Manifold box by object ID and updates only that
   object, including in a mixed mesh/CAD workspace.
 - Root parameter names are scoped as `<object_id>.<parameter>`. Legacy unscoped

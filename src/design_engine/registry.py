@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from design_engine.contracts import (
+    MAX_BATCH_OPERATIONS,
     MAX_DESIGN_PARAMETERS,
     MAX_PARAMETRIC_OPERATIONS,
     MAX_WORKSPACE_OBJECTS,
@@ -47,6 +48,7 @@ class OperationDefinition:
             "status": "verified",
             "limits": {
                 "workspace_objects": MAX_WORKSPACE_OBJECTS,
+                "batch_operations": MAX_BATCH_OPERATIONS,
                 "workspace_pointers": MAX_WORKSPACE_POINTERS,
                 "named_parameters": MAX_DESIGN_PARAMETERS,
                 "parametric_modeling_operations": MAX_PARAMETRIC_OPERATIONS,

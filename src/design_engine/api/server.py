@@ -39,16 +39,23 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     @mcp.tool()
     def engine_execute(request: ExecuteRequest) -> dict[str, Any]:
-        """Apply one validated geometry mutation to an expected revision."""
+        """Apply a validated atomic mutation batch to an expected revision."""
         try:
             return engine.execute(request)
         except EngineError as exc:
-            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+            return {
+                "status": "failed",
+                "error": {
+                    "code": exc.code,
+                    "message": str(exc),
+                    **({"operation_id": exc.operation_id} if exc.operation_id else {}),
+                },
+            }
 
     @mcp.tool()
     def engine_fork_revision(request: ExecuteRequest) -> dict[str, Any]:
         """Create a named alternative through revision.fork."""
-        if request.operations[0].name != "revision.fork":
+        if len(request.operations) != 1 or request.operations[0].name != "revision.fork":
             return {
                 "status": "failed",
                 "error": {"code": "invalid_input", "message": "Expected revision.fork"},
@@ -58,7 +65,7 @@ def build_app(data_root: Path | None = None) -> FastAPI:
     @mcp.tool()
     def engine_promote_revision(request: ExecuteRequest) -> dict[str, Any]:
         """Select an existing revision through revision.promote."""
-        if request.operations[0].name != "revision.promote":
+        if len(request.operations) != 1 or request.operations[0].name != "revision.promote":
             return {
                 "status": "failed",
                 "error": {"code": "invalid_input", "message": "Expected revision.promote"},
@@ -76,7 +83,7 @@ def build_app(data_root: Path | None = None) -> FastAPI:
     @mcp.tool()
     def engine_generate_primitive(request: ExecuteRequest) -> dict[str, Any]:
         """Create a registered primitive through the shared operation path."""
-        if request.operations[0].name not in {
+        if len(request.operations) != 1 or request.operations[0].name not in {
             "geometry.box",
             "geometry.cad_box",
             "geometry.cad_sphere",
@@ -99,7 +106,7 @@ def build_app(data_root: Path | None = None) -> FastAPI:
     @mcp.tool()
     def engine_update_feature(request: ExecuteRequest) -> dict[str, Any]:
         """Update box width through the shared operation path."""
-        if request.operations[0].name != "document.set_width":
+        if len(request.operations) != 1 or request.operations[0].name != "document.set_width":
             return {
                 "status": "failed",
                 "error": {"code": "invalid_input", "message": "Expected document.set_width"},
@@ -208,7 +215,12 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         except EngineError as exc:
             code = 409 if exc.code.endswith("conflict") else 400
             raise HTTPException(
-                status_code=code, detail={"code": exc.code, "message": str(exc)}
+                status_code=code,
+                detail={
+                    "code": exc.code,
+                    "message": str(exc),
+                    **({"operation_id": exc.operation_id} if exc.operation_id else {}),
+                },
             ) from exc
 
     app.mount("/mcp", mcp_app)

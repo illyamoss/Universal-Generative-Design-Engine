@@ -21,6 +21,7 @@ from design_engine.adapters.opencascade import (
     stl_to_glb,
 )
 from design_engine.adapters.parameter_expressions import evaluate
+from design_engine.batches import BatchInputError, preflight, resolve_results
 from design_engine.comparison import compare_documents
 from design_engine.contracts import (
     MAX_PARAMETRIC_OPERATIONS,
@@ -49,13 +50,14 @@ from design_engine.registry import OPERATIONS
 
 
 class EngineError(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, operation_id: str | None = None) -> None:
         self.code = code
+        self.operation_id = operation_id
         super().__init__(message)
 
 
 class Engine:
-    def __init__(self, root: Path, *, artifact_source: Path | None = None) -> None:
+    def __init__(self, root: Path, *, artifact_source: Engine | None = None) -> None:
         self._artifact_source = artifact_source
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
@@ -197,9 +199,8 @@ class Engine:
             )
             if previous is not None:
                 return previous
-        if (
-            request.source_revision != request.expected_revision
-            and request.operations[0].name != "revision.fork"
+        if request.source_revision != request.expected_revision and not (
+            len(request.operations) == 1 and request.operations[0].name == "revision.fork"
         ):
             raise EngineError("invalid_input", "Source and expected revision differ")
         source = self.revision(request.workspace_id, request.source_revision)
@@ -209,6 +210,8 @@ class Engine:
                 != request.expected_revision
             ):
                 raise EngineError("revision_conflict", "Target pointer has changed")
+        if len(request.operations) > 1:
+            return self._batch(request, digest, source["document"])
         operation = request.operations[0]
         if (operation.name, operation.version) not in OPERATIONS:
             raise EngineError("unsupported_operation", "Operation version is unavailable")
@@ -571,9 +574,7 @@ class Engine:
                     "resource_limit", "Parametric history exceeds 32 modeling operations"
                 )
             with tempfile.TemporaryDirectory(prefix="ugde-rebuild-") as temporary:
-                staged = Engine(Path(temporary), artifact_source=self.root)
-                with self._connect() as source, staged._connect() as destination:
-                    source.backup(destination)
+                staged, old_artifacts = self._staged_copy(Path(temporary))
                 seed_id = self._id("rev")
                 seed_document = json.loads(json.dumps(base))
                 seed_document["parameter_definitions"] = definitions
@@ -595,9 +596,6 @@ class Engine:
                         seed_id,
                         request.expected_revision,
                     )
-                    old_artifacts = {
-                        row["id"] for row in connection.execute("SELECT id FROM artifacts")
-                    }
                 revision = seed_id
                 for record in modeling:
                     replay = ExecuteRequest.model_validate(
@@ -627,21 +625,7 @@ class Engine:
                 new_document["operations"] = [
                     updated_records.get(item["id"], item) for item in document["operations"]
                 ]
-                # Publish all intermediate native assets too: consumed Boolean tools remain history.
-                with staged._connect() as connection:
-                    rows = connection.execute(
-                        "SELECT * FROM artifacts WHERE workspace_id=?", (request.workspace_id,)
-                    ).fetchall()
-                for row in rows:
-                    if row["id"] in old_artifacts:
-                        continue
-                    data = (staged.root / row["relative_path"]).read_bytes()
-                    path = self.root / row["relative_path"]
-                    if not path.exists():
-                        pending = path.parent / f".{uuid.uuid4().hex}.tmp"
-                        pending.write_bytes(data)
-                        os.replace(pending, path)
-                    published.append((row["id"], row["mime_type"], row["relative_path"], len(data)))
+                published = self._import_artifacts(staged, request.workspace_id, old_artifacts)
         new_document["operations"].append(
             {
                 "id": operation.id,
@@ -666,6 +650,94 @@ class Engine:
             },
         }
         return self._commit(request, digest, new_document, published, result)
+
+    def _staged_copy(self, root: Path) -> tuple[Engine, set[str]]:
+        staged = Engine(root, artifact_source=self)
+        with self._connect() as source, staged._connect() as destination:
+            source.backup(destination)
+            known = {row["id"] for row in destination.execute("SELECT id FROM artifacts")}
+        return staged, known
+
+    def _import_artifacts(
+        self, staged: Engine, workspace_id: str, known: set[str]
+    ) -> list[tuple[str, str, str, int]]:
+        # Intermediate assets remain reachable from operation outputs and Boolean history.
+        with staged._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM artifacts WHERE workspace_id=?", (workspace_id,)
+            ).fetchall()
+        published = []
+        for row in rows:
+            if row["id"] in known:
+                continue
+            data = (staged.root / row["relative_path"]).read_bytes()
+            path = self.root / row["relative_path"]
+            if not path.exists():
+                pending = path.parent / f".{uuid.uuid4().hex}.tmp"
+                pending.write_bytes(data)
+                os.replace(pending, path)
+            published.append((row["id"], row["mime_type"], row["relative_path"], len(data)))
+        return published
+
+    def _batch(
+        self, request: ExecuteRequest, digest: str, document: dict[str, Any]
+    ) -> dict[str, Any]:
+        try:
+            preflight(request.operations, document)
+        except BatchInputError as exc:
+            raise EngineError("invalid_input", str(exc), exc.operation_id) from exc
+        with tempfile.TemporaryDirectory(prefix="ugde-batch-") as temporary:
+            staged, known = self._staged_copy(Path(temporary))
+            revision = request.source_revision
+            outputs: dict[str, Any] = {}
+            for operation in request.operations:
+                try:
+                    arguments = resolve_results(operation.arguments, outputs)
+                    step = request.model_copy(
+                        update={
+                            "source_revision": revision,
+                            "expected_revision": revision,
+                            "idempotency_key": self._id("batch"),
+                            "operations": [operation.model_copy(update={"arguments": arguments})],
+                        }
+                    )
+                    result = staged._execute(step)
+                    revision = result["result_revision"]
+                    outputs[operation.id] = result["outputs"][operation.id]
+                except (OSError, ValueError) as exc:
+                    raise EngineError("backend_failure", str(exc), operation.id) from exc
+                except EngineError as exc:
+                    raise EngineError(exc.code, str(exc), operation.id) from exc
+            new_document = staged.revision(request.workspace_id, revision)["document"]
+            base_id = new_document.get("rebuild_base_revision")
+            if base_id is not None:
+                with self._connect() as connection:
+                    public = connection.execute(
+                        "SELECT 1 FROM revisions WHERE workspace_id=? AND id=?",
+                        (request.workspace_id, base_id),
+                    ).fetchone()
+                if public is None:
+                    base_id = request.source_revision
+                    new_document["rebuild_base_revision"] = base_id
+                base = self.revision(request.workspace_id, base_id)["document"]
+                suffix = new_document["operations"][len(base["operations"]) :]
+                if (
+                    sum(item["name"] != "document.set_parameter" for item in suffix)
+                    > MAX_PARAMETRIC_OPERATIONS
+                ):
+                    raise EngineError(
+                        "resource_limit", "Parametric history exceeds 32 modeling operations"
+                    )
+            published = self._import_artifacts(staged, request.workspace_id, known)
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "result_revision": self._id("rev"),
+                "outputs": outputs,
+            }
+            return self._commit(request, digest, new_document, published, result)
 
     def _commit(
         self,
@@ -826,7 +898,7 @@ class Engine:
             relative_path: str = row["relative_path"]
             path = self.root / relative_path
             if not path.exists() and self._artifact_source is not None:
-                return self._artifact_source / relative_path
+                return self._artifact_source.artifact(workspace_id, artifact_id)
             return path
 
     def artifact_media_type(self, workspace_id: str, artifact_id: str) -> str:

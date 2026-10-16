@@ -1,6 +1,6 @@
 # 02 — Operations and MCP contracts
 
-Status: implementation contract v1; generic single-operation execution, capability discovery, workspace/revision inspection and the qualified geometry operations are implemented. Parameter bindings and rebuilds follow [16](16-parametric-rebuilds.md). Named alternatives and measurement comparison follow [17](17-design-alternatives.md). Atomic user batches, generic read envelopes, uploads and queued/cancellable jobs remain unimplemented. Refines master specification section 4 and uses [design-document semantics](01-design-document.md). This defines the application interface; the pinned official SDK supplies MCP transport behavior.
+Status: implementation contract v1; generic geometry/parameter execution with atomic batches, capability discovery, workspace/revision inspection and the qualified geometry operations are implemented. Parameter bindings and rebuilds follow [16](16-parametric-rebuilds.md). Named alternatives and measurement comparison follow [17](17-design-alternatives.md). Atomic geometry/parameter batches and named object outputs follow [18](18-atomic-operation-batches.md). Generic read envelopes, uploads and queued/cancellable jobs remain unimplemented. Refines master specification section 4 and uses [design-document semantics](01-design-document.md). This defines the application interface; the pinned official SDK supplies MCP transport behavior.
 
 ## Registry
 
@@ -36,7 +36,7 @@ Every operation has a unique request-local `id`, registered `name`/`version`, an
 - `{ "object_id": "obj_existing" }`: an object in the pinned source/staged document.
 - `{ "result": "body", "output": "object" }`: a declared output of an earlier operation in the same batch.
 
-Example: create and name a box in one mutation. IDs are illustrative; the request assumes the workspace/revision exists and these capabilities have been qualified.
+Example: create and place a precision CAD box in one atomic mutation. IDs are illustrative; the workspace/revision must already exist.
 
 ```json
 {
@@ -48,7 +48,7 @@ Example: create and name a box in one mutation. IDs are illustrative; the reques
   "operations": [
     {
       "id": "body",
-      "name": "geometry.box",
+      "name": "geometry.cad_box",
       "version": 1,
       "arguments": {
         "backend": "opencascade",
@@ -56,12 +56,12 @@ Example: create and name a box in one mutation. IDs are illustrative; the reques
       }
     },
     {
-      "id": "label",
-      "name": "object.rename",
+      "id": "place",
+      "name": "geometry.cad_translate",
       "version": 1,
       "arguments": {
-        "object": { "result": "body", "output": "object" },
-        "label": "Mounting blank"
+        "object_id": { "result": "body", "output": "object" },
+        "translation": { "value": [10, 0, 0], "unit": "mm" }
       }
     }
   ]

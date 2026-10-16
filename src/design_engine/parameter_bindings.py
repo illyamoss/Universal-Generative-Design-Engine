@@ -47,7 +47,26 @@ def input_schema(schema: dict[str, Any]) -> dict[str, Any]:
                     },
                 ],
             }
-        return {key: visit(item) for key, item in value.items()}
+        result = {key: visit(item) for key, item in value.items()}
+        if "properties" in result:
+            for name in ("object_id", "target_id", "tool_id"):
+                field = result["properties"].get(name)
+                if field is not None and field.get("type") == "string":
+                    result["properties"][name] = {
+                        "anyOf": [
+                            field,
+                            {
+                                "type": "object",
+                                "additionalProperties": False,
+                                "properties": {
+                                    "result": {"type": "string", "minLength": 1, "maxLength": 80},
+                                    "output": {"const": "object", "type": "string"},
+                                },
+                                "required": ["result", "output"],
+                            },
+                        ]
+                    }
+        return result
 
     result: dict[str, Any] = visit(schema)
     return result

@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+MAX_BATCH_OPERATIONS = 16
 MAX_WORKSPACE_POINTERS = 16
 MAX_WORKSPACE_OBJECTS = 64
 MAX_DESIGN_PARAMETERS = 64
@@ -213,7 +214,7 @@ class ExecuteRequest(StrictModel):
     target_pointer: PointerName
     expected_revision: str
     idempotency_key: str = Field(min_length=1, max_length=200)
-    operations: list[Operation] = Field(min_length=1, max_length=1)
+    operations: list[Operation] = Field(min_length=1, max_length=MAX_BATCH_OPERATIONS)
 
 
 class CreateWorkspaceRequest(StrictModel):

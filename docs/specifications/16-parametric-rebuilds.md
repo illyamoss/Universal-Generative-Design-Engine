@@ -16,7 +16,7 @@ The first parameter-bound operation records its immutable source revision as the
 
 Replay uses the existing registry/operation implementation in private temporary SQLite/artifact storage. Existing artifacts are read from the original managed store; all new outputs remain private until the entire rebuild succeeds. Publish the resulting document and rebuilt intermediate/source assets together using one expected-revision check and metadata transaction. Preserve the original ordered operation IDs/history and append the parameter edit. Failed rebuilds, worker crashes and stale publication preserve the accepted revision; successful retries return the committed result once. Existing snapshots require no rewrite, and operations preceding the first binding need no reconstructable feature definitions.
 
-This is an additive snapshot-format extension, not a general feature-graph framework. Named alternatives, parameter deletion, topology selections, cross-operation expression references, atomic user batches and selective rebuild optimization remain outside this slice.
+This is an additive snapshot-format extension, not a general feature-graph framework. Named alternatives and atomic geometry/parameter batches are subsequently specified in [17](17-design-alternatives.md) and [18](18-atomic-operation-batches.md). Parameter deletion, topology selections, cross-operation expression references and selective rebuild optimization remain outside this slice.
 
 ## Acceptance
 
