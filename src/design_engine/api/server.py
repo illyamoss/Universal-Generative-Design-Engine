@@ -51,6 +51,8 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         if request.operations[0].name not in {
             "geometry.box",
             "geometry.cad_box",
+            "geometry.cad_sphere",
+            "geometry.cad_cylinder",
             "geometry.sphere",
             "geometry.cylinder",
         }:
@@ -59,8 +61,8 @@ def build_app(data_root: Path | None = None) -> FastAPI:
                 "error": {
                     "code": "invalid_input",
                     "message": (
-                        "Expected geometry.box, geometry.cad_box, geometry.sphere, "
-                        "or geometry.cylinder"
+                        "Expected geometry.box, a registered CAD primitive, "
+                        "geometry.sphere, or geometry.cylinder"
                     ),
                 },
             }

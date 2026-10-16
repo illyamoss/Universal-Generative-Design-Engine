@@ -13,13 +13,14 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 - [Primitive expansion slice](docs/specifications/08-primitive-expansion.md)
 - [OpenCASCADE worker qualification](docs/specifications/09-opencascade-worker-qualification.md)
 - [Precision CAD box slice](docs/specifications/10-precision-cad-box.md)
+- [Precision CAD sphere and cylinder slice](docs/specifications/11-cad-sphere-cylinder.md)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
 - [Original user specification](docs/reference/original-master-specification.md)
 
 The full original engineering scope and named technology stack are retained, with Blender added for artistic modeling, characters and presentation. Custom code is limited to integration, state, contracts, declarative recipes, orchestration, and verification. Numerical and geometry algorithms remain library responsibilities.
 
-Current status: Manifold-backed box, sphere and cylinder creation and the OpenCASCADE-backed precision CAD box are implemented. CAD boxes retain an editable STEP artifact and derived GLB preview with native measurements. Workspaces retain immutable revisions and recover from a real Manifold worker crash with a safe retry. PyVista snapshots and the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
+Current status: Manifold-backed box, sphere and cylinder creation and OpenCASCADE-backed precision CAD box, sphere and cylinder operations are implemented. CAD solids retain editable STEP artifacts and derived GLB previews with native measurements. Workspaces retain immutable revisions and recover from a real Manifold worker crash with a safe retry. PyVista snapshots and the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
 
 ## Local Python environment
 

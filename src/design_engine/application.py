@@ -14,10 +14,12 @@ from pydantic import ValidationError
 
 from design_engine.adapters.manifold import BackendFailure, create_primitive
 from design_engine.adapters.opencascade import BackendFailure as OccBackendFailure
-from design_engine.adapters.opencascade import create_box, stl_to_glb
+from design_engine.adapters.opencascade import create_solid, stl_to_glb
 from design_engine.contracts import (
     BoxArguments,
     CadBoxArguments,
+    CadCylinderArguments,
+    CadSphereArguments,
     CylinderArguments,
     ExecuteRequest,
     SetWidthArguments,
@@ -167,7 +169,7 @@ class Engine:
         parameters: dict[str, Any]
         recorded_parameters: dict[str, Any]
         parameter_values: dict[str, float]
-        cad_size: tuple[float, float, float] | None = None
+        cad_primitive: str | None = None
         object_id: str
         try:
             if operation.name == "geometry.box":
@@ -183,9 +185,35 @@ class Engine:
             elif operation.name == "geometry.cad_box":
                 cad_arguments = CadBoxArguments.model_validate(operation.arguments)
                 primitive = "cad_box"
-                cad_size = cad_arguments.size.value
-                parameters = {"size_mm": cad_size}
-                recorded_parameters = {"size_mm": list(cad_size), "unit": "mm"}
+                cad_primitive = "cad_box"
+                parameters = {"size_mm": cad_arguments.size.value}
+                recorded_parameters = {
+                    "size_mm": list(cad_arguments.size.value),
+                    "unit": "mm",
+                }
+                parameter_values = {}
+                object_id = self._id("obj")
+            elif operation.name == "geometry.cad_sphere":
+                cad_sphere_arguments = CadSphereArguments.model_validate(operation.arguments)
+                primitive = "cad_sphere"
+                cad_primitive = primitive
+                parameters = {"radius_mm": cad_sphere_arguments.radius}
+                recorded_parameters = {"radius": cad_sphere_arguments.radius, "unit": "mm"}
+                parameter_values = {}
+                object_id = self._id("obj")
+            elif operation.name == "geometry.cad_cylinder":
+                cad_cylinder_arguments = CadCylinderArguments.model_validate(operation.arguments)
+                primitive = "cad_cylinder"
+                cad_primitive = primitive
+                parameters = {
+                    "radius_mm": cad_cylinder_arguments.radius,
+                    "height_mm": cad_cylinder_arguments.height,
+                }
+                recorded_parameters = {
+                    "radius": cad_cylinder_arguments.radius,
+                    "height": cad_cylinder_arguments.height,
+                    "unit": "mm",
+                }
                 parameter_values = {}
                 object_id = self._id("obj")
             elif operation.name == "geometry.sphere":
@@ -236,12 +264,12 @@ class Engine:
             preview = Path(temporary) / "preview.glb"
             artifact_payloads: list[tuple[str, str, bytes]] = []
             try:
-                if cad_size is None:
+                if cad_primitive is None:
                     measurements = create_primitive(primitive, parameters, preview)
                 else:
                     step = Path(temporary) / "source.step"
                     stl = Path(temporary) / "preview-source.stl"
-                    measurements = create_box(cad_size, step, stl)
+                    measurements = create_solid(cad_primitive, parameters, step, stl)
                     stl_to_glb(stl, preview)
                     artifact_payloads.append(("model/step", ".step", step.read_bytes()))
             except (
@@ -265,7 +293,7 @@ class Engine:
                 published.append(
                     (artifact_id, media_type, f"artifacts/{content_hash}{extension}", len(data))
                 )
-            native_artifact_id = published[0][0] if cad_size is not None else None
+            native_artifact_id = published[0][0] if cad_primitive is not None else None
             artifact_id = published[-1][0]
             revision_id = self._id("rev")
             new_document = json.loads(json.dumps(document))
@@ -276,10 +304,10 @@ class Engine:
             new_document["objects"] = [
                 {
                     "id": object_id,
-                    "label": primitive.title(),
+                    "label": primitive.replace("_", " ").title(),
                     "primitive": primitive,
                     "representation": "opencascade_brep"
-                    if cad_size is not None
+                    if cad_primitive is not None
                     else "manifold_mesh",
                     "size_mm": size_mm,
                     "preview_artifact_id": artifact_id,

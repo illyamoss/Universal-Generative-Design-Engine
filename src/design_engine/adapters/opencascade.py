@@ -13,12 +13,19 @@ class BackendFailure(Exception):
     """The OpenCASCADE worker failed or returned invalid output."""
 
 
-def create_box(size_mm: tuple[float, float, float], step: Path, stl: Path) -> dict[str, Any]:
+def create_solid(
+    primitive: str, parameters: dict[str, Any], step: Path, stl: Path
+) -> dict[str, Any]:
     repository = Path(__file__).resolve().parents[3]
     worker = repository / "worker-envs" / "opencascade" / "worker.py"
     default_python = repository / ".data" / "native-workers" / "opencascade" / "bin" / "python"
     python = os.environ.get("UGDE_OCC_PYTHON", str(default_python))
-    request = {"size_mm": size_mm, "step_path": str(step), "stl_path": str(stl)}
+    request = {
+        "primitive": primitive,
+        "parameters": parameters,
+        "step_path": str(step),
+        "stl_path": str(stl),
+    }
     try:
         completed = subprocess.run(
             [python, str(worker)],

@@ -33,6 +33,19 @@ class CadBoxArguments(StrictModel):
     size: LengthVector
 
 
+class CadSphereArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    radius: float = Field(gt=0, le=5000, allow_inf_nan=False)
+    unit: Literal["mm"]
+
+
+class CadCylinderArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    radius: float = Field(gt=0, le=5000, allow_inf_nan=False)
+    height: float = Field(gt=0, le=10000, allow_inf_nan=False)
+    unit: Literal["mm"]
+
+
 class SphereArguments(StrictModel):
     backend: Literal["manifold3d"] = "manifold3d"
     radius: float = Field(gt=0, le=5000, allow_inf_nan=False)
@@ -57,6 +70,8 @@ class Operation(StrictModel):
     name: Literal[
         "geometry.box",
         "geometry.cad_box",
+        "geometry.cad_sphere",
+        "geometry.cad_cylinder",
         "geometry.sphere",
         "geometry.cylinder",
         "document.set_width",
