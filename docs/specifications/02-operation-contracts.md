@@ -1,6 +1,6 @@
 # 02 — Operations and MCP contracts
 
-Status: implementation contract v1; generic single-operation execution, capability discovery, workspace/revision inspection and the qualified geometry operations are implemented. Parameter bindings and rebuilds follow [16](16-parametric-rebuilds.md). Atomic user batches, named alternatives, uploads and queued/cancellable jobs remain unimplemented. Refines master specification section 4 and uses [design-document semantics](01-design-document.md). This defines the application interface; the pinned official SDK supplies MCP transport behavior.
+Status: implementation contract v1; generic single-operation execution, capability discovery, workspace/revision inspection and the qualified geometry operations are implemented. Parameter bindings and rebuilds follow [16](16-parametric-rebuilds.md). Named alternatives and measurement comparison follow [17](17-design-alternatives.md). Atomic user batches, generic read envelopes, uploads and queued/cancellable jobs remain unimplemented. Refines master specification section 4 and uses [design-document semantics](01-design-document.md). This defines the application interface; the pinned official SDK supplies MCP transport behavior.
 
 ## Registry
 
@@ -28,7 +28,7 @@ Asset import accepts an already ingested, workspace-owned artifact ID. The local
 
 ## Execution request
 
-All executions specify `workspace_id`, `source_revision`, `idempotency_key` and an `operations` list. Mutation requests additionally specify `target_pointer` and `expected_revision`; both revision fields must match the pointer at admission, and the expected value is checked again at commit. Reads/derivations have no target pointer and never advance it. Requested resource budgets may only tighten server ceilings.
+All executions specify `workspace_id`, `source_revision`, `idempotency_key` and an `operations` list. Mutation requests additionally specify `target_pointer` and `expected_revision`; for ordinary edits both revision fields must match the pointer at admission, and the expected value is checked again at commit. Historical `revision.fork` sources follow the explicit exception in [17](17-design-alternatives.md), while retaining an expected guard-pointer revision. Reads/derivations have no target pointer and never advance it. Requested resource budgets may only tighten server ceilings.
 
 Every operation has a unique request-local `id`, registered `name`/`version`, and schema-validated `arguments`. Arguments may use these tagged references where their schema allows them:
 

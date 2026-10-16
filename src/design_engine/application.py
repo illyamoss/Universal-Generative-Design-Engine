@@ -21,9 +21,11 @@ from design_engine.adapters.opencascade import (
     stl_to_glb,
 )
 from design_engine.adapters.parameter_expressions import evaluate
+from design_engine.comparison import compare_documents
 from design_engine.contracts import (
     MAX_PARAMETRIC_OPERATIONS,
     MAX_WORKSPACE_OBJECTS,
+    MAX_WORKSPACE_POINTERS,
     BoxArguments,
     CadBooleanArguments,
     CadBoxArguments,
@@ -32,12 +34,16 @@ from design_engine.contracts import (
     CadRotateArguments,
     CadSphereArguments,
     CadTranslateArguments,
+    CompareRevisionsRequest,
     CylinderArguments,
     ExecuteRequest,
+    ForkArguments,
+    PromoteArguments,
     SetParameterArguments,
     SetWidthArguments,
     SphereArguments,
 )
+from design_engine.migrations import migrate
 from design_engine.parameter_bindings import resolve
 from design_engine.registry import OPERATIONS
 
@@ -56,6 +62,7 @@ class Engine:
         (self.root / "artifacts").mkdir(exist_ok=True)
         self.database = self.root / "engine.sqlite3"
         with self._connect() as connection:
+            migrate(connection)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS workspaces (
@@ -145,7 +152,21 @@ class Engine:
             ).fetchone()
             if row is None:
                 raise EngineError("not_found", "Workspace does not exist")
-            return {"workspace_id": workspace_id, "main_revision": row["main_revision"]}
+            pointers = {"main": row["main_revision"]}
+            pointers.update(
+                {
+                    item["name"]: item["revision_id"]
+                    for item in connection.execute(
+                        "SELECT name, revision_id FROM revision_pointers WHERE workspace_id=? ORDER BY name",
+                        (workspace_id,),
+                    )
+                }
+            )
+            return {
+                "workspace_id": workspace_id,
+                "main_revision": row["main_revision"],
+                "pointers": pointers,
+            }
 
     def revision(self, workspace_id: str, revision_id: str) -> dict[str, Any]:
         with self._connect() as connection:
@@ -176,14 +197,23 @@ class Engine:
             )
             if previous is not None:
                 return previous
-        if request.source_revision != request.expected_revision:
+        if (
+            request.source_revision != request.expected_revision
+            and request.operations[0].name != "revision.fork"
+        ):
             raise EngineError("invalid_input", "Source and expected revision differ")
         source = self.revision(request.workspace_id, request.source_revision)
-        if self.workspace(request.workspace_id)["main_revision"] != request.expected_revision:
-            raise EngineError("revision_conflict", "Main revision has changed")
+        with self._connect() as connection:
+            if (
+                self._pointer(connection, request.workspace_id, request.target_pointer)
+                != request.expected_revision
+            ):
+                raise EngineError("revision_conflict", "Target pointer has changed")
         operation = request.operations[0]
         if (operation.name, operation.version) not in OPERATIONS:
             raise EngineError("unsupported_operation", "Operation version is unavailable")
+        if operation.name in {"revision.fork", "revision.promote"}:
+            return self._revision_action(request, digest)
         document: dict[str, Any] = source["document"]
         objects: list[dict[str, Any]] = document["objects"]
         if any(item["id"] == operation.id for item in document["operations"]):
@@ -558,9 +588,12 @@ class Engine:
                             json.dumps(seed_document),
                         ),
                     )
-                    connection.execute(
-                        "UPDATE workspaces SET main_revision=? WHERE id=?",
-                        (seed_id, request.workspace_id),
+                    staged._move_pointer(
+                        connection,
+                        request.workspace_id,
+                        request.target_pointer,
+                        seed_id,
+                        request.expected_revision,
                     )
                     old_artifacts = {
                         row["id"] for row in connection.execute("SELECT id FROM artifacts")
@@ -572,7 +605,7 @@ class Engine:
                             "workspace_id": request.workspace_id,
                             "source_revision": revision,
                             "expected_revision": revision,
-                            "target_pointer": "main",
+                            "target_pointer": request.target_pointer,
                             "idempotency_key": self._id("rebuild"),
                             "operations": [
                                 {
@@ -650,12 +683,13 @@ class Engine:
             )
             if previous is not None:
                 return previous
-            updated = connection.execute(
-                "UPDATE workspaces SET main_revision=? WHERE id=? AND main_revision=?",
-                (revision_id, request.workspace_id, request.expected_revision),
+            self._move_pointer(
+                connection,
+                request.workspace_id,
+                request.target_pointer,
+                revision_id,
+                request.expected_revision,
             )
-            if updated.rowcount != 1:
-                raise EngineError("revision_conflict", "Main revision changed during execution")
             connection.execute(
                 "INSERT INTO revisions VALUES (?,?,?,?)",
                 (
@@ -682,6 +716,104 @@ class Engine:
                 (request.workspace_id, request.idempotency_key, digest, json.dumps(result)),
             )
         return result
+
+    @staticmethod
+    def _pointer(connection: sqlite3.Connection, workspace_id: str, name: str) -> str:
+        if name == "main":
+            row = connection.execute(
+                "SELECT main_revision AS revision_id FROM workspaces WHERE id=?", (workspace_id,)
+            ).fetchone()
+        else:
+            row = connection.execute(
+                "SELECT revision_id FROM revision_pointers WHERE workspace_id=? AND name=?",
+                (workspace_id, name),
+            ).fetchone()
+        if row is None:
+            raise EngineError("not_found", "Workspace or target pointer does not exist")
+        return str(row["revision_id"])
+
+    @staticmethod
+    def _move_pointer(
+        connection: sqlite3.Connection, workspace_id: str, name: str, revision: str, expected: str
+    ) -> None:
+        if name == "main":
+            updated = connection.execute(
+                "UPDATE workspaces SET main_revision=? WHERE id=? AND main_revision=?",
+                (revision, workspace_id, expected),
+            )
+        else:
+            updated = connection.execute(
+                "UPDATE revision_pointers SET revision_id=? WHERE workspace_id=? AND name=? AND revision_id=?",
+                (revision, workspace_id, name, expected),
+            )
+        if updated.rowcount != 1:
+            raise EngineError("revision_conflict", "Target pointer changed during execution")
+
+    def _revision_action(self, request: ExecuteRequest, digest: str) -> dict[str, Any]:
+        operation = request.operations[0]
+        try:
+            if operation.name == "revision.fork":
+                name = ForkArguments.model_validate(operation.arguments).pointer
+                selected = request.source_revision
+            else:
+                name = request.target_pointer
+                selected = PromoteArguments.model_validate(operation.arguments).revision_id
+        except ValidationError as exc:
+            raise EngineError("invalid_input", str(exc)) from exc
+        self.revision(request.workspace_id, selected)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = self._prior(
+                connection, request.workspace_id, request.idempotency_key, digest
+            )
+            if previous is not None:
+                return previous
+            if (
+                self._pointer(connection, request.workspace_id, request.target_pointer)
+                != request.expected_revision
+            ):
+                raise EngineError("revision_conflict", "Target pointer has changed")
+            if operation.name == "revision.fork":
+                if (
+                    name == "main"
+                    or connection.execute(
+                        "SELECT 1 FROM revision_pointers WHERE workspace_id=? AND name=?",
+                        (request.workspace_id, name),
+                    ).fetchone()
+                    is not None
+                ):
+                    raise EngineError("revision_conflict", "Pointer name already exists")
+                count = connection.execute(
+                    "SELECT count(*) FROM revision_pointers WHERE workspace_id=?",
+                    (request.workspace_id,),
+                ).fetchone()[0]
+                if count >= MAX_WORKSPACE_POINTERS - 1:
+                    raise EngineError("resource_limit", "Workspace pointer limit is 16")
+                connection.execute(
+                    "INSERT INTO revision_pointers VALUES (?,?,?)",
+                    (request.workspace_id, name, selected),
+                )
+            else:
+                self._move_pointer(
+                    connection, request.workspace_id, name, selected, request.expected_revision
+                )
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "outputs": {operation.id: {"pointer": name, "revision_id": selected}},
+            }
+            connection.execute(
+                "INSERT INTO executions VALUES (?,?,?,?)",
+                (request.workspace_id, request.idempotency_key, digest, json.dumps(result)),
+            )
+            return result
+
+    def compare_revisions(self, request: CompareRevisionsRequest) -> dict[str, Any]:
+        left = self.revision(request.workspace_id, request.left_revision)["document"]
+        right = self.revision(request.workspace_id, request.right_revision)["document"]
+        return compare_documents(request, left, right)
 
     def artifact(self, workspace_id: str, artifact_id: str) -> Path:
         with self._connect() as connection:

@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+MAX_WORKSPACE_POINTERS = 16
 MAX_WORKSPACE_OBJECTS = 64
 MAX_DESIGN_PARAMETERS = 64
 MAX_PARAMETRIC_OPERATIONS = 32
@@ -153,9 +154,42 @@ class SetParameterArguments(StrictModel):
     definition: ParameterDefinition
 
 
+PointerName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
+
+
+class ForkArguments(StrictModel):
+    pointer: PointerName
+
+
+class PromoteArguments(StrictModel):
+    revision_id: str = Field(min_length=1)
+
+
+class CompareRevisionsRequest(StrictModel):
+    workspace_id: str
+    left_revision: str
+    right_revision: str
+    object_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(
+        default=None, min_length=1, max_length=128
+    )
+    metrics: list[Literal["volume_mm3", "bounds_mm", "solid_count"]] = Field(
+        default=["volume_mm3", "bounds_mm"], min_length=1, max_length=3
+    )
+
+    @model_validator(mode="after")
+    def unique_selections(self) -> Self:
+        if len(set(self.metrics)) != len(self.metrics):
+            raise ValueError("metrics must be unique")
+        if self.object_ids is not None and len(set(self.object_ids)) != len(self.object_ids):
+            raise ValueError("object_ids must be unique")
+        return self
+
+
 class Operation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
     name: Literal[
+        "revision.fork",
+        "revision.promote",
         "geometry.box",
         "geometry.cad_box",
         "geometry.cad_sphere",
@@ -176,7 +210,7 @@ class Operation(StrictModel):
 class ExecuteRequest(StrictModel):
     workspace_id: str
     source_revision: str
-    target_pointer: Literal["main"]
+    target_pointer: PointerName
     expected_revision: str
     idempotency_key: str = Field(min_length=1, max_length=200)
     operations: list[Operation] = Field(min_length=1, max_length=1)

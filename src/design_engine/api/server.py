@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from mcp.server.mcpserver import MCPServer
 
 from design_engine.application import Engine, EngineError
-from design_engine.contracts import CreateWorkspaceRequest, ExecuteRequest
+from design_engine.contracts import CompareRevisionsRequest, CreateWorkspaceRequest, ExecuteRequest
 from design_engine.registry import OPERATIONS
 
 
@@ -42,6 +42,34 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         """Apply one validated geometry mutation to an expected revision."""
         try:
             return engine.execute(request)
+        except EngineError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_fork_revision(request: ExecuteRequest) -> dict[str, Any]:
+        """Create a named alternative through revision.fork."""
+        if request.operations[0].name != "revision.fork":
+            return {
+                "status": "failed",
+                "error": {"code": "invalid_input", "message": "Expected revision.fork"},
+            }
+        return engine_execute(request)
+
+    @mcp.tool()
+    def engine_promote_revision(request: ExecuteRequest) -> dict[str, Any]:
+        """Select an existing revision through revision.promote."""
+        if request.operations[0].name != "revision.promote":
+            return {
+                "status": "failed",
+                "error": {"code": "invalid_input", "message": "Expected revision.promote"},
+            }
+        return engine_execute(request)
+
+    @mcp.tool()
+    def engine_compare_revisions(request: CompareRevisionsRequest) -> dict[str, Any]:
+        """Compare recorded measurements from two immutable workspace revisions."""
+        try:
+            return engine.compare_revisions(request)
         except EngineError as exc:
             return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
 
@@ -158,6 +186,20 @@ def build_app(data_root: Path | None = None) -> FastAPI:
     @app.post("/api/workspaces")
     def create_workspace(request: CreateWorkspaceRequest) -> dict[str, Any]:
         return engine.create_workspace(request.idempotency_key)
+
+    @app.post("/api/workspaces/{workspace_id}/compare")
+    def compare_revisions(workspace_id: str, request: CompareRevisionsRequest) -> dict[str, Any]:
+        if workspace_id != request.workspace_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_input", "message": "Workspace identity differs"},
+            )
+        try:
+            return engine.compare_revisions(request)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=404, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
 
     @app.post("/api/execute")
     def execute(request: ExecuteRequest) -> dict[str, Any]:

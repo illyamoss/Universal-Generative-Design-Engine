@@ -168,3 +168,61 @@ test("loads rebuilt parameterized geometry as a new revision", async ({ page, re
   expect(loaded.some((url) => url.endsWith(text(rebuilt.preview_artifact_id)))).toBeTruthy();
   expect(errors).toEqual([]);
 });
+
+test("keeps main until an alternative is promoted, then loads its preview", async ({
+  page,
+  request,
+}) => {
+  const scene = await createScene(request, 1);
+  const snapshot = await request.get(
+    `/api/workspaces/${scene.workspaceId}/revisions/${scene.revisionId}`,
+  );
+  const objects = record(record(await snapshot.json()).document).objects;
+  if (!Array.isArray(objects)) throw new Error("Expected revision objects");
+  const objectId = text(record(objects[0]).id);
+  async function execute(
+    id: string,
+    name: string,
+    args: Record<string, unknown>,
+    pointer = "main",
+  ) {
+    const response = await request.post("/api/execute", {
+      data: {
+        workspace_id: scene.workspaceId,
+        source_revision: scene.revisionId,
+        expected_revision: scene.revisionId,
+        target_pointer: pointer,
+        idempotency_key: id,
+        operations: [{ id, name, version: 1, arguments: args }],
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+    return record(await response.json());
+  }
+  await execute("fork", "revision.fork", { pointer: "wide" });
+  const alternative = await execute(
+    "widen",
+    "document.set_width",
+    { object_id: objectId, width: 40, unit: "mm" },
+    "wide",
+  );
+  await page.goto(`/#${scene.workspaceId}`);
+  await expect(page.locator("#status")).toHaveText(`Revision ${scene.revisionId} · 1 object`);
+  const loaded: string[] = [];
+  page.on("response", (response) => {
+    if (response.url().includes("/artifacts/") && response.ok()) loaded.push(response.url());
+  });
+  await execute("promote", "revision.promote", {
+    revision_id: text(alternative.result_revision),
+  });
+  await open(page, scene.workspaceId);
+  await expect(page.locator("#status")).toHaveText(
+    `Revision ${text(alternative.result_revision)} · 1 object`,
+  );
+  const previewId = text(record(record(alternative.outputs).widen).artifact_id);
+  expect(loaded.some((url) => url.endsWith(previewId))).toBeTruthy();
+  const original = await request.get(
+    `/api/workspaces/${scene.workspaceId}/artifacts/${scene.artifacts[0]}`,
+  );
+  expect(original.ok()).toBeTruthy();
+});
