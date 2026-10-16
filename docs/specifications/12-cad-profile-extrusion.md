@@ -20,8 +20,9 @@ Extends the existing OpenCASCADE worker and revision/artifact path.
   queries; the worker does not silently repair or simplify the supplied profile.
 - Output is one `opencascade_brep` object with editable STEP, derived GLB, native
   volume/bounds and backend versions. STEP round-trip, preview settings (0.1 mm
-  linear / 0.5 rad angular deflection), 120-second timeout, one-object workspace
-  limit, revisions, and idempotency follow the existing CAD solid path.
+  linear / 0.5 rad angular deflection), 120-second timeout, revisions, and
+  idempotency follow the existing CAD solid path. The workspace object budget
+  and composition behavior follow [13](13-multiple-objects-and-placement.md).
 - Invalid profiles return `invalid_input`; unexpected native/process failures
   return `backend_failure`. Both preserve the accepted revision and artifacts.
   Generic MCP execution uses the existing registry; the primitive alias excludes

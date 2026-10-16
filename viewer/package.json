@@ -7,19 +7,23 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src",
-    "format:check": "prettier --check \"src/**/*.{ts,css}\" \"*.{json,html,js,ts}\""
+    "test": "vitest run src",
+    "test:browser": "playwright test",
+    "lint": "eslint src e2e",
+    "format:check": "prettier --check \"src/**/*.{ts,css}\" \"e2e/**/*.ts\" \"*.{json,html,js,ts}\""
   },
   "dependencies": {
     "three": "0.180.0"
   },
   "devDependencies": {
-    "@types/three": "0.180.0",
-    "typescript": "5.9.3",
-    "vite": "7.1.9",
     "@eslint/js": "9.37.0",
+    "@playwright/test": "1.64.1",
+    "@types/three": "0.180.0",
     "eslint": "9.37.0",
     "prettier": "3.6.2",
-    "typescript-eslint": "8.46.0"
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.71.2",
+    "vite": "7.3.7",
+    "vitest": "5.0.5"
   }
 }

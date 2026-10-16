@@ -1,6 +1,6 @@
 # 04 — Artistic scenes, Blender and viewer contract
 
-Status: implementation contract v1; not implemented. Depends on specs [01](01-design-document.md), [02](02-operation-contracts.md), and [03](03-geometry-backends.md). Blender owns artistic authoring and final rendering; Three.js owns interactive preview; PyVista/VTK owns engineering snapshots and field display.
+Status: implementation contract v1; a Three.js viewer displays all current geometry objects with complete-scene loading, runtime response validation, and resource cleanup verified by viewer logic and Chromium tests. Blender artistic authoring, PyVista snapshots, animation, and richer inspection remain unimplemented. Depends on specs [01](01-design-document.md), [02](02-operation-contracts.md), and [03](03-geometry-backends.md). Blender owns artistic authoring and final rendering; Three.js owns interactive preview; PyVista/VTK owns engineering snapshots and field display.
 
 ## Blender worker
 

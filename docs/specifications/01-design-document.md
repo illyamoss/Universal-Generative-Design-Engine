@@ -1,6 +1,6 @@
 # 01 — Design document and revisions
 
-Status: implementation contract v1; not implemented. Refines master specification sections 3 and 5. [Operation contract](02-operation-contracts.md) defines execution. Keep native formats native; this document defines their shared metadata, not a replacement scene or CAD format.
+Status: implementation contract v1; immutable main revisions, multiple objects, scoped scalar parameters, and ordered applied-operation records are implemented. Full dependent rebuilds, parameter expressions, named alternative pointers, and richer scene/evidence resources remain unimplemented. The current subset is specified in [13](13-multiple-objects-and-placement.md). Refines master specification sections 3 and 5. [Operation contract](02-operation-contracts.md) defines execution. Keep native formats native; this document defines their shared metadata, not a replacement scene or CAD format.
 
 ## Stored model
 

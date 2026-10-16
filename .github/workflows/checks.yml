@@ -49,7 +49,7 @@ jobs:
         env:
           UGDE_OCC_PYTHON: .data/native-workers/opencascade/bin/python
           UGDE_REQUIRE_OCC: '1'
-        run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py
+        run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py tests/test_composition.py
 
   viewer:
     runs-on: ubuntu-latest
@@ -63,4 +63,15 @@ jobs:
       - run: npm ci --prefix viewer
       - run: npm run format:check --prefix viewer
       - run: npm run lint --prefix viewer
+      - run: npm test --prefix viewer
       - run: npm run build --prefix viewer
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install API for browser acceptance
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.lock
+          .venv/bin/python -m pip install --no-deps -e .
+      - run: npx --prefix viewer playwright install --with-deps chromium
+      - run: npm run test:browser --prefix viewer

@@ -1,0 +1,118 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+
+function record(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("Invalid API object");
+  return value as Record<string, unknown>;
+}
+
+function text(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0) throw new Error("Invalid API identifier");
+  return value;
+}
+
+async function createScene(request: APIRequestContext, count: number) {
+  const created = await request.post("/api/workspaces", {
+    data: { idempotency_key: crypto.randomUUID() },
+  });
+  expect(created.ok()).toBeTruthy();
+  const workspace = record(await created.json());
+  const workspaceId = text(workspace.workspace_id);
+  let revisionId = text(workspace.result_revision);
+  const artifacts: string[] = [];
+  for (let index = 0; index < count; index++) {
+    const id = `part-${index}`;
+    const response = await request.post("/api/execute", {
+      data: {
+        workspace_id: workspaceId,
+        source_revision: revisionId,
+        expected_revision: revisionId,
+        target_pointer: "main",
+        idempotency_key: id,
+        operations: [
+          {
+            id,
+            name: "geometry.box",
+            version: 1,
+            arguments: { size: { value: [20 + index * 5, 10, 5], unit: "mm" } },
+          },
+        ],
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+    const result = record(await response.json());
+    revisionId = text(result.result_revision);
+    artifacts.push(text(record(record(result.outputs)[id]).artifact_id));
+  }
+  return { workspaceId, revisionId, artifacts };
+}
+
+async function open(page: Page, workspaceId: string) {
+  await page.getByRole("textbox", { name: "Workspace ID" }).fill(workspaceId);
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+}
+
+test("loads every real object preview before announcing a revision", async ({ page, request }) => {
+  const scene = await createScene(request, 2);
+  const loaded: string[] = [];
+  const errors: string[] = [];
+  page.on("response", (response) => {
+    if (response.url().includes("/artifacts/") && response.ok()) loaded.push(response.url());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`/#${scene.workspaceId}`);
+  await expect(page.locator("#status")).toHaveText(`Revision ${scene.revisionId} · 2 objects`);
+  for (const artifact of scene.artifacts)
+    expect(loaded.some((url) => url.endsWith(artifact))).toBeTruthy();
+  await expect(page.locator("#canvas")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a missing later preview keeps the previous complete scene", async ({ page, request }) => {
+  const previous = await createScene(request, 2);
+  const broken = await createScene(request, 2);
+  await page.goto(`/#${previous.workspaceId}`);
+  await expect(page.locator("#status")).toHaveText(`Revision ${previous.revisionId} · 2 objects`);
+  await page.route(`**/artifacts/${broken.artifacts[1]}`, (route) =>
+    route.fulfill({ status: 500, body: "missing preview fixture" }),
+  );
+  await open(page, broken.workspaceId);
+  await expect(page.locator("#status")).toContainText("An object preview could not be loaded");
+  await expect(page.locator("#status")).toContainText(
+    `Showing Revision ${previous.revisionId} · 2 objects`,
+  );
+});
+
+test("superseded requests cannot replace the newly selected scene", async ({ page, request }) => {
+  const slow = await createScene(request, 2);
+  const current = await createScene(request, 1);
+  const response = await request.get(
+    `/api/workspaces/${slow.workspaceId}/artifacts/${slow.artifacts[0]}`,
+  );
+  const bytes = await response.body();
+  let release: () => void = () => {};
+  let markStarted: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  let handled: Promise<void> | undefined;
+  await page.route(`**/artifacts/${slow.artifacts[0]}`, (route) => {
+    handled = (async () => {
+      markStarted();
+      await gate;
+      await route.fulfill({ status: 200, contentType: "model/gltf-binary", body: bytes });
+    })();
+    return handled;
+  });
+  await page.goto("/");
+  await open(page, slow.workspaceId);
+  await started;
+  await open(page, current.workspaceId);
+  await expect(page.locator("#status")).toHaveText(`Revision ${current.revisionId} · 1 object`);
+  release();
+  await handled;
+  await expect(page.locator("#status")).toHaveText(`Revision ${current.revisionId} · 1 object`);
+});

@@ -15,13 +15,14 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 - [Precision CAD box slice](docs/specifications/10-precision-cad-box.md)
 - [Precision CAD sphere and cylinder slice](docs/specifications/11-cad-sphere-cylinder.md)
 - [Closed-profile CAD extrusion slice](docs/specifications/12-cad-profile-extrusion.md)
+- [Multiple objects and CAD placement slice](docs/specifications/13-multiple-objects-and-placement.md)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
 - [Original user specification](docs/reference/original-master-specification.md)
 
 The full original engineering scope and named technology stack are retained, with Blender added for artistic modeling, characters and presentation. Custom code is limited to integration, state, contracts, declarative recipes, orchestration, and verification. Numerical and geometry algorithms remain library responsibilities.
 
-Current status: Manifold-backed box, sphere and cylinder creation and OpenCASCADE-backed precision CAD box, sphere, cylinder and closed-profile extrusion operations are implemented. Extrusion supports custom concave polygon outlines with native validity checks. CAD solids retain editable STEP artifacts and derived GLB previews with native measurements. Workspaces retain immutable revisions and recover from worker failures with a safe retry. PyVista snapshots and the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
+Current status: Manifold-backed box, sphere and cylinder creation and OpenCASCADE-backed precision CAD box, sphere, cylinder and closed-profile extrusion operations are implemented. Workspaces hold up to 64 objects, retain applied-operation records and scoped scalar parameters, and support native CAD translation and individual Manifold-box width edits. The viewer loads every object as a complete scene, with failed/stale-load protection and resource cleanup. CAD solids retain editable STEP artifacts and derived GLB previews with native measurements. Revisions are immutable and worker failures can retry safely. Full dependent rebuilds, booleans, PyVista snapshots, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
 
 ## Local Python environment
 
@@ -44,7 +45,16 @@ npm run dev --prefix viewer
 
 MCP connects at `http://127.0.0.1:8000/mcp/`. Use `engine_initialize_workspace`, then `engine_get_capabilities` and `engine_execute` with a `geometry.box` operation. The viewer opens a workspace ID at its local Vite address and loads the current GLB. The `/api` HTTP routes expose the same workspace/revision/artifact data to the viewer.
 
-CI runs these gates for each push and pull request, including the macOS ARM64 real OpenCASCADE integration job. Python checks: `.venv/bin/ruff format --check src tests worker-envs/opencascade`, `.venv/bin/ruff check src tests worker-envs/opencascade`, `.venv/bin/mypy src`, and `.venv/bin/pytest -q`. Viewer checks: `npm run format:check --prefix viewer`, `npm run lint --prefix viewer`, and `npm run build --prefix viewer`.
+CI runs these gates for each push and pull request, including the macOS ARM64 real OpenCASCADE integration job. Python checks: `.venv/bin/ruff format --check src tests worker-envs/opencascade`, `.venv/bin/ruff check src tests worker-envs/opencascade`, `.venv/bin/mypy src`, and `.venv/bin/pytest -q`. Viewer checks: `npm run format:check --prefix viewer`, `npm run lint --prefix viewer`, `npm test --prefix viewer`, `npm run build --prefix viewer`, and `npm run test:browser --prefix viewer`.
+
+The viewer's development-only test tools are Vitest (MIT) and Playwright (Apache-2.0), pinned in the package lock. Install Chromium once before local browser checks:
+
+```sh
+npx --prefix viewer playwright install chromium
+npm run test:browser --prefix viewer
+```
+
+Browser checks launch an isolated test API/viewer on ports 18000/15173 and store test state under ignored `.data/browser-tests/`.
 
 Blender and other native backends will use their separately qualified environments. Local state is stored under `.data/` by default and is ignored by Git.
 

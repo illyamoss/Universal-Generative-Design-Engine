@@ -16,11 +16,13 @@ from design_engine.adapters.manifold import BackendFailure, create_primitive
 from design_engine.adapters.opencascade import BackendFailure as OccBackendFailure
 from design_engine.adapters.opencascade import InvalidGeometry, create_solid, stl_to_glb
 from design_engine.contracts import (
+    MAX_WORKSPACE_OBJECTS,
     BoxArguments,
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
     CadSphereArguments,
+    CadTranslateArguments,
     CylinderArguments,
     ExecuteRequest,
     SetWidthArguments,
@@ -166,14 +168,44 @@ class Engine:
         if (operation.name, operation.version) not in OPERATIONS:
             raise EngineError("unsupported_operation", "Operation version is unavailable")
         document: dict[str, Any] = source["document"]
+        objects: list[dict[str, Any]] = document["objects"]
+        if any(item["id"] == operation.id for item in document["operations"]):
+            raise EngineError("invalid_input", "Operation ID already exists in source revision")
+        creates_object = operation.name not in {"document.set_width", "geometry.cad_translate"}
+        if creates_object and len(objects) >= MAX_WORKSPACE_OBJECTS:
+            raise EngineError("invalid_input", "Workspace object limit is 64")
         primitive: str
         parameters: dict[str, Any]
         recorded_parameters: dict[str, Any]
         parameter_values: dict[str, float]
         cad_primitive: str | None = None
+        target: dict[str, Any] | None = None
         object_id: str
         try:
-            if operation.name == "geometry.box":
+            if operation.name == "geometry.cad_translate":
+                placement = CadTranslateArguments.model_validate(operation.arguments)
+                target = next((item for item in objects if item["id"] == placement.object_id), None)
+                if target is None:
+                    raise EngineError("not_found", "Object does not exist in source revision")
+                if target["representation"] != "opencascade_brep":
+                    raise EngineError(
+                        "unsupported_operation", "CAD translation requires an OpenCASCADE object"
+                    )
+                primitive = target["primitive"]
+                object_id = placement.object_id
+                cad_primitive = "cad_translate"
+                parameters = {
+                    "source_step_path": str(
+                        self.artifact(request.workspace_id, target["native_artifact_id"])
+                    ),
+                    "translation_mm": placement.translation.value,
+                }
+                recorded_parameters = {
+                    "translation_mm": list(placement.translation.value),
+                    "unit": "mm",
+                }
+                parameter_values = {}
+            elif operation.name == "geometry.box":
                 box_arguments = BoxArguments.model_validate(operation.arguments)
                 primitive = "box"
                 parameters = {"size_mm": box_arguments.size.value}
@@ -255,15 +287,15 @@ class Engine:
                 object_id = self._id("obj")
             else:
                 change = SetWidthArguments.model_validate(operation.arguments)
-                objects: list[dict[str, Any]] = document["objects"]
-                if len(objects) != 1 or objects[0]["id"] != change.object_id:
+                target = next((item for item in objects if item["id"] == change.object_id), None)
+                if target is None:
                     raise EngineError("not_found", "Object does not exist in source revision")
-                if objects[0].get("primitive") != "box":
+                if target.get("primitive") != "box":
                     raise EngineError(
                         "unsupported_operation", "document.set_width only supports boxes"
                     )
                 object_id = change.object_id
-                old_size: list[float] = objects[0]["size_mm"]
+                old_size: list[float] = target["size_mm"]
                 primitive = "box"
                 size = (change.width, old_size[1], old_size[2])
                 parameters = {"size_mm": size}
@@ -271,8 +303,6 @@ class Engine:
                 parameter_values = {"width": change.width}
         except ValidationError as exc:
             raise EngineError("invalid_input", str(exc)) from exc
-        if operation.name.startswith("geometry.") and document["objects"]:
-            raise EngineError("invalid_input", "Current slices support one object per workspace")
         with tempfile.TemporaryDirectory(prefix="ugde-") as temporary:
             preview = Path(temporary) / "preview.glb"
             artifact_payloads: list[tuple[str, str, bytes]] = []
@@ -313,32 +343,42 @@ class Engine:
             revision_id = self._id("rev")
             new_document = json.loads(json.dumps(document))
             for name, value in parameter_values.items():
-                new_document["parameters"][name] = {"value": value, "unit": "mm"}
+                quantity = {"value": value, "unit": "mm"}
+                new_document["parameters"][f"{object_id}.{name}"] = quantity
+                if not objects or objects[0]["id"] == object_id:
+                    new_document["parameters"][name] = quantity
             bounds = measurements["bounds_mm"]
             size_mm = [bounds[1][axis] - bounds[0][axis] for axis in range(3)]
-            new_document["objects"] = [
-                {
-                    "id": object_id,
-                    "label": primitive.replace("_", " ").title(),
-                    "primitive": primitive,
-                    "representation": "opencascade_brep"
-                    if cad_primitive is not None
-                    else "manifold_mesh",
-                    "size_mm": size_mm,
-                    "preview_artifact_id": artifact_id,
-                    "measurements": measurements,
-                }
-            ]
+            updated_object = {
+                **(target or {}),
+                "id": object_id,
+                "label": target["label"] if target else primitive.replace("_", " ").title(),
+                "primitive": primitive,
+                "representation": "opencascade_brep"
+                if cad_primitive is not None
+                else "manifold_mesh",
+                "size_mm": size_mm,
+                "preview_artifact_id": artifact_id,
+                "measurements": measurements,
+            }
             if native_artifact_id is not None:
-                new_document["objects"][0]["native_artifact_id"] = native_artifact_id
-            new_document["operations"] = [
+                updated_object["native_artifact_id"] = native_artifact_id
+            if target is None:
+                new_document["objects"].append(updated_object)
+            else:
+                new_document["objects"] = [
+                    updated_object if item["id"] == object_id else item
+                    for item in new_document["objects"]
+                ]
+            new_document["operations"].append(
                 {
                     "id": operation.id,
                     "name": operation.name,
                     "version": 1,
+                    "object_id": object_id,
                     "parameters": recorded_parameters,
                 }
-            ]
+            )
             result = {
                 "status": "succeeded",
                 "execution_id": self._id("exec"),

@@ -9,7 +9,11 @@ from typing import Any
 import OCC
 from OCC.Core.Bnd import Bnd_Box
 from OCC.Core.BRepBndLib import brepbndlib
-from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCC.Core.BRepBuilderAPI import (
+    BRepBuilderAPI_MakeFace,
+    BRepBuilderAPI_MakePolygon,
+    BRepBuilderAPI_Transform,
+)
 from OCC.Core.BRepCheck import BRepCheck_Analyzer
 from OCC.Core.BRepGProp import brepgprop
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
@@ -19,7 +23,7 @@ from OCC.Core.BRepPrimAPI import (
     BRepPrimAPI_MakePrism,
     BRepPrimAPI_MakeSphere,
 )
-from OCC.Core.gp import gp_Pnt, gp_Vec
+from OCC.Core.gp import gp_Pnt, gp_Trsf, gp_Vec
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.STEPControl import (
@@ -103,7 +107,28 @@ def extrude_profile(parameters: dict[str, Any]) -> object:
 def main() -> None:
     request: dict[str, Any] = json.load(sys.stdin)
     primitive, parameters = request["primitive"], request["parameters"]
-    if primitive == "cad_extrude":
+    if primitive == "cad_translate":
+        translation = parameters["translation_mm"]
+        if len(translation) != 3 or any(
+            not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not -10000 <= value <= 10000
+            for value in translation
+        ):
+            raise ValueError("translation_mm requires three finite components in [-10000, 10000]")
+        source = STEPControl_Reader()
+        if (
+            source.ReadFile(parameters["source_step_path"]) != IFSelect_RetDone
+            or source.TransferRoots() == 0
+        ):
+            raise RuntimeError("OpenCASCADE could not read the managed STEP source")
+        transform = gp_Trsf()
+        transform.SetTranslation(gp_Vec(*translation))
+        moved = BRepBuilderAPI_Transform(source.OneShape(), transform, True)
+        if not moved.IsDone():
+            raise RuntimeError("OpenCASCADE could not translate the solid")
+        shape = moved.Shape()
+    elif primitive == "cad_extrude":
         shape = extrude_profile(parameters)
     elif primitive == "cad_box":
         dimensions = parameters["size_mm"]
@@ -141,6 +166,10 @@ def main() -> None:
         raise ValueError(f"Unsupported OpenCASCADE primitive: {primitive}")
     step_path, stl_path = Path(request["step_path"]), Path(request["stl_path"])
     volume, bounds = measure(shape)
+    if primitive == "cad_translate" and any(
+        abs(value) > 10000 + TOLERANCE for point in bounds for value in point
+    ):
+        raise ValueError("Translated geometry must remain within [-10000, 10000] mm")
 
     writer = STEPControl_Writer()
     writer.Transfer(shape, STEPControl_AsIs)

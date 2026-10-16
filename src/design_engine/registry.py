@@ -6,11 +6,13 @@ from typing import Any
 from pydantic import BaseModel
 
 from design_engine.contracts import (
+    MAX_WORKSPACE_OBJECTS,
     BoxArguments,
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
     CadSphereArguments,
+    CadTranslateArguments,
     CylinderArguments,
     SetWidthArguments,
     SphereArguments,
@@ -31,11 +33,19 @@ class OperationDefinition:
             "backend": self.backend,
             "representation": self.representation,
             "status": "verified",
+            "limits": {"workspace_objects": MAX_WORKSPACE_OBJECTS},
             "input_schema": self.input_model.model_json_schema(),
         }
 
 
 OPERATIONS = {
+    ("geometry.cad_translate", 1): OperationDefinition(
+        "geometry.cad_translate",
+        1,
+        CadTranslateArguments,
+        backend="opencascade",
+        representation="opencascade_brep",
+    ),
     ("geometry.cad_extrude", 1): OperationDefinition(
         "geometry.cad_extrude",
         1,

@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+MAX_WORKSPACE_OBJECTS = 64
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -82,6 +84,20 @@ class SetWidthArguments(StrictModel):
     unit: Literal["mm"]
 
 
+TranslationCoordinate = Annotated[float, Field(ge=-10000, le=10000, allow_inf_nan=False)]
+
+
+class TranslationVector(StrictModel):
+    value: tuple[TranslationCoordinate, TranslationCoordinate, TranslationCoordinate]
+    unit: Literal["mm"]
+
+
+class CadTranslateArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    object_id: str = Field(min_length=1)
+    translation: TranslationVector
+
+
 class Operation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
     name: Literal[
@@ -90,6 +106,7 @@ class Operation(StrictModel):
         "geometry.cad_sphere",
         "geometry.cad_cylinder",
         "geometry.cad_extrude",
+        "geometry.cad_translate",
         "geometry.sphere",
         "geometry.cylinder",
         "document.set_width",
