@@ -32,6 +32,7 @@ from design_engine.contracts import (
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
+    CadRevolveArguments,
     CadRotateArguments,
     CadSphereArguments,
     CadTranslateArguments,
@@ -360,6 +361,18 @@ class Engine:
                 parameters = {"size_mm": cad_arguments.size.value}
                 recorded_parameters = {
                     "size_mm": list(cad_arguments.size.value),
+                    "unit": "mm",
+                }
+                parameter_values = {}
+                object_id = created_object_id or self._id("obj")
+            elif operation.name == "geometry.cad_revolve":
+                revolution = CadRevolveArguments.model_validate(operation.arguments)
+                primitive = "cad_revolve"
+                cad_primitive = primitive
+                parameters = {"profile_mm": revolution.profile, "angle_deg": revolution.angle.value}
+                recorded_parameters = {
+                    "profile": [list(vertex) for vertex in revolution.profile],
+                    "angle": revolution.angle.model_dump(mode="json"),
                     "unit": "mm",
                 }
                 parameter_values = {}

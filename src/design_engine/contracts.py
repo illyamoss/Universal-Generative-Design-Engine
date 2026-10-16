@@ -69,6 +69,36 @@ class CadExtrudeArguments(StrictModel):
         return vertices
 
 
+class RevolutionAngle(StrictModel):
+    value: float = Field(gt=0, le=360, allow_inf_nan=False)
+    unit: Literal["deg"]
+
+
+RadiusCoordinate = Annotated[float, Field(ge=0, le=5000, allow_inf_nan=False)]
+
+
+class CadRevolveArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    profile: list[tuple[RadiusCoordinate, ProfileCoordinate]] = Field(
+        min_length=3,
+        max_length=128,
+        description="Implicitly closed (radius, z) polygon in millimeters in world XZ (Y=0).",
+    )
+    angle: RevolutionAngle = Field(
+        description="Positive right-hand turn about world +Z; 360 is a full turn."
+    )
+    unit: Literal["mm"]
+
+    @field_validator("profile")
+    @classmethod
+    def valid_vertices(cls, vertices: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        if len(set(vertices)) != len(vertices):
+            raise ValueError("profile vertices must be unique; closure is implicit")
+        if not any(radius > 0 for radius, _ in vertices):
+            raise ValueError("profile must contain a positive radius")
+        return vertices
+
+
 class SphereArguments(StrictModel):
     backend: Literal["manifold3d"] = "manifold3d"
     radius: float = Field(gt=0, le=5000, allow_inf_nan=False)
@@ -196,6 +226,7 @@ class Operation(StrictModel):
         "geometry.cad_sphere",
         "geometry.cad_cylinder",
         "geometry.cad_extrude",
+        "geometry.cad_revolve",
         "geometry.cad_translate",
         "geometry.cad_rotate",
         "geometry.cad_boolean",

@@ -16,6 +16,7 @@ from design_engine.contracts import (
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
+    CadRevolveArguments,
     CadRotateArguments,
     CadSphereArguments,
     CadTranslateArguments,
@@ -60,6 +61,13 @@ class OperationDefinition:
 
 
 OPERATIONS = {
+    ("geometry.cad_revolve", 1): OperationDefinition(
+        "geometry.cad_revolve",
+        1,
+        CadRevolveArguments,
+        backend="opencascade",
+        representation="opencascade_brep",
+    ),
     ("revision.fork", 1): OperationDefinition(
         "revision.fork",
         1,

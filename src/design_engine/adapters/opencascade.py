@@ -99,8 +99,16 @@ def create_solid(
 
 def stl_to_glb(stl: Path, output: Path) -> None:
     mesh = trimesh.load(stl, force="mesh")
+    if not isinstance(mesh, trimesh.Trimesh):
+        raise BackendFailure("STL preview source did not contain a triangle mesh")
+    # Native pole tessellation can contain zero-area STL faces; use library validation.
+    mesh.update_faces(mesh.nondegenerate_faces())
+    mesh.update_faces(mesh.unique_faces())
+    mesh.remove_unreferenced_vertices()
+    if mesh.is_empty:
+        raise BackendFailure("STL preview source contains no nondegenerate triangles")
     mesh.apply_scale(0.001)  # type: ignore[no-untyped-call]  # trimesh exposes no method stubs.
-    exported = mesh.export(file_type="glb")  # type: ignore[call-arg,no-untyped-call]  # trimesh is untyped.
+    exported = mesh.export(file_type="glb")
     if not isinstance(exported, bytes):
         raise BackendFailure("trimesh GLB writer returned non-binary output")
     output.write_bytes(exported)

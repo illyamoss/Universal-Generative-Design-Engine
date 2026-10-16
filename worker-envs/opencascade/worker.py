@@ -22,6 +22,7 @@ from OCC.Core.BRepPrimAPI import (
     BRepPrimAPI_MakeBox,
     BRepPrimAPI_MakeCylinder,
     BRepPrimAPI_MakePrism,
+    BRepPrimAPI_MakeRevol,
     BRepPrimAPI_MakeSphere,
 )
 from OCC.Core.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
@@ -37,6 +38,8 @@ from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTE
 from OCC.Core.TopExp import TopExp_Explorer
 
 TOLERANCE = 1e-6
+PREVIEW_LINEAR_DEFLECTION_MM = 0.01
+PREVIEW_ANGULAR_DEFLECTION_RAD = 0.1
 
 
 class EmptyResult(ValueError):
@@ -114,8 +117,7 @@ def measure(shape: object) -> tuple[float, list[list[float]]]:
     return properties.Mass(), [list(values[:3]), list(values[3:])]
 
 
-def extrude_profile(parameters: dict[str, Any]) -> object:
-    profile, height = parameters["profile_mm"], parameters["height_mm"]
+def profile_face(profile: object, *, radial: bool = False) -> object:
     if (
         not isinstance(profile, list)
         or not 3 <= len(profile) <= 128
@@ -132,10 +134,12 @@ def extrude_profile(parameters: dict[str, Any]) -> object:
         )
         or len({tuple(vertex) for vertex in profile}) != len(profile)
     ):
-        raise ValueError("profile_mm requires 3–128 unique finite XY vertices in [-5000, 5000]")
-    if not isinstance(height, (int, float)) or not math.isfinite(height) or not 0 < height <= 10000:
-        raise ValueError("height_mm must be finite and in (0, 10000]")
-    points = [gp_Pnt(x, y, 0) for x, y in profile]
+        raise ValueError("profile_mm requires 3–128 unique finite vertices in [-5000, 5000]")
+    if radial and (
+        any(radius < 0 for radius, _ in profile) or not any(radius > 0 for radius, _ in profile)
+    ):
+        raise ValueError("revolution radii must be nonnegative with at least one positive radius")
+    points = [gp_Pnt(x, 0, y) if radial else gp_Pnt(x, y, 0) for x, y in profile]
     # Ask the native library about coincident endpoints; never let it skip an edge silently.
     if any(
         start.IsEqual(end, TOLERANCE)
@@ -154,12 +158,35 @@ def extrude_profile(parameters: dict[str, Any]) -> object:
     face_builder = BRepBuilderAPI_MakeFace(polygon.Wire(), True)
     if not face_builder.IsDone() or not BRepCheck_Analyzer(face_builder.Face()).IsValid():
         raise ValueError("profile must be a simple, non-degenerate closed outline")
-    prism = BRepPrimAPI_MakePrism(face_builder.Face(), gp_Vec(0, 0, height))
+    return face_builder.Face()
+
+
+def extrude_profile(parameters: dict[str, Any]) -> object:
+    height = parameters["height_mm"]
+    if not isinstance(height, (int, float)) or not math.isfinite(height) or not 0 < height <= 10000:
+        raise ValueError("height_mm must be finite and in (0, 10000]")
+    prism = BRepPrimAPI_MakePrism(profile_face(parameters["profile_mm"]), gp_Vec(0, 0, height))
     if not prism.IsDone():
         raise ValueError("OpenCASCADE could not extrude the profile")
     solid = prism.Shape()
     if solid.ShapeType() != TopAbs_SOLID or not BRepCheck_Analyzer(solid).IsValid():
         raise ValueError("profile extrusion did not produce a valid solid")
+    return solid
+
+
+def revolve_profile(parameters: dict[str, Any]) -> object:
+    angle = parameters["angle_deg"]
+    if not isinstance(angle, (int, float)) or not math.isfinite(angle) or not 0 < angle <= 360:
+        raise ValueError("angle_deg must be finite and in (0, 360]")
+    face = profile_face(parameters["profile_mm"], radial=True)
+    revolution = BRepPrimAPI_MakeRevol(
+        face, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), math.radians(angle), True
+    )
+    if not revolution.IsDone():
+        raise ValueError("OpenCASCADE could not revolve the profile")
+    solid = revolution.Shape()
+    if solid.ShapeType() != TopAbs_SOLID or not BRepCheck_Analyzer(solid).IsValid():
+        raise ValueError("profile revolution did not produce a valid solid")
     return solid
 
 
@@ -207,6 +234,8 @@ def main() -> None:
         if not rotated.IsDone():
             raise RuntimeError("OpenCASCADE could not rotate the solid")
         shape = rotated.Shape()
+    elif primitive == "cad_revolve":
+        shape = revolve_profile(parameters)
     elif primitive == "cad_extrude":
         shape = extrude_profile(parameters)
     elif primitive == "cad_box":
@@ -273,7 +302,13 @@ def main() -> None:
     ):
         raise RuntimeError("STEP round-trip changed the solid measurements")
 
-    mesher = BRepMesh_IncrementalMesh(shape, 0.1, False, 0.5, True)
+    # Retain the qualified analytic primitive tessellation; generic curved CAD needs finer steps.
+    linear_deflection, angular_deflection = (
+        (0.1, 0.5)
+        if primitive in {"cad_sphere", "cad_cylinder"}
+        else (PREVIEW_LINEAR_DEFLECTION_MM, PREVIEW_ANGULAR_DEFLECTION_RAD)
+    )
+    mesher = BRepMesh_IncrementalMesh(shape, linear_deflection, False, angular_deflection, True)
     mesher.Perform()
     if not mesher.IsDone():
         raise RuntimeError("OpenCASCADE failed to mesh B-Rep for preview")
@@ -291,6 +326,10 @@ def main() -> None:
                 "pythonocc_version": getattr(OCC, "VERSION", "unknown"),
                 "opencascade_version": opencascade_version(),
                 "tolerance": TOLERANCE,
+                "preview_meshing": {
+                    "linear_deflection_mm": linear_deflection,
+                    "angular_deflection_rad": angular_deflection,
+                },
             }
         )
     )
