@@ -1,0 +1,7 @@
+name: ugde-opencascade
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.14
+  - pythonocc-core=8.0.1.2=novtk_h90fe31d_0

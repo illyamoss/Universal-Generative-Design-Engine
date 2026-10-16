@@ -11,13 +11,14 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 - [Manufacturing and export](docs/specifications/06-manufacturing-and-export.md)
 - [First vertical slice](docs/specifications/07-first-vertical-slice.md)
 - [Primitive expansion slice](docs/specifications/08-primitive-expansion.md)
+- [OpenCASCADE worker qualification](docs/specifications/09-opencascade-worker-qualification.md)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
 - [Original user specification](docs/reference/original-master-specification.md)
 
 The full original engineering scope and named technology stack are retained, with Blender added for artistic modeling, characters and presentation. Custom code is limited to integration, state, contracts, declarative recipes, orchestration, and verification. Numerical and geometry algorithms remain library responsibilities.
 
-Current status: Manifold-backed box, sphere and cylinder creation is implemented and verified. Workspaces retain immutable revisions and measurements, export GLB previews, and recover from a real worker crash with a safe retry. OpenCASCADE and PyVista snapshots remain unverified; the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain specified but unimplemented.
+Current status: Manifold-backed box, sphere and cylinder creation is implemented and verified. Workspaces retain immutable revisions and measurements, export GLB previews, and recover from a real worker crash with a safe retry. The isolated OpenCASCADE runtime passed a B-Rep/STEP probe, but its application operation is not implemented yet. PyVista snapshots and the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
 
 ## Local Python environment
 
@@ -43,3 +44,10 @@ MCP connects at `http://127.0.0.1:8000/mcp/`. Use `engine_initialize_workspace`,
 CI runs these gates for each push and pull request. Python checks: `.venv/bin/ruff format --check src tests`, `.venv/bin/ruff check src tests`, `.venv/bin/mypy src`, and `.venv/bin/pytest -q`. Viewer checks: `npm run format:check --prefix viewer`, `npm run lint --prefix viewer`, and `npm run build --prefix viewer`.
 
 Blender and other native backends will use their separately qualified environments. Local state is stored under `.data/` by default and is ignored by Git.
+
+The isolated OpenCASCADE worker was qualified on macOS ARM64 with a reproducible platform lock. Rebuild it and run its B-Rep/STEP probe with:
+
+```sh
+conda create --prefix .data/native-workers/opencascade --file worker-envs/opencascade/conda-osx-arm64.lock
+.data/native-workers/opencascade/bin/python worker-envs/opencascade/probe.py
+```
