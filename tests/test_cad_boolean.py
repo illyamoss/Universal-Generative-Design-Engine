@@ -569,3 +569,21 @@ def test_mcp_drills_a_plate_and_reuses_the_boolean_result(tmp_path: Path) -> Non
         assert merged["object_id"] == plate["object_id"]
         assert merged["measurements"]["solid_count"] == 2
         assert merged["measurements"]["volume_mm3"] == pytest.approx(expected_volume + 1, abs=1e-6)
+
+        rotation_capability = call("engine_get_capabilities", {})["geometry.cad_rotate"]
+        assert "axis" in rotation_capability["input_schema"]["required"]
+        rotated = execute(
+            "rotate-compound",
+            "geometry.cad_rotate",
+            {
+                "object_id": plate["object_id"],
+                "axis": [0, 0, 1],
+                "pivot": {"value": [0, 0, 0], "unit": "mm"},
+                "angle": {"value": 90, "unit": "deg"},
+            },
+        )
+        assert rotated["object_id"] == plate["object_id"]
+        assert rotated["measurements"]["solid_count"] == 2
+        assert rotated["measurements"]["volume_mm3"] == pytest.approx(expected_volume + 1, abs=1e-6)
+        assert rotated["measurements"]["bounds_mm"][0] == pytest.approx([-30, 0, 0], abs=1e-6)
+        assert rotated["measurements"]["bounds_mm"][1] == pytest.approx([0, 45, 5], abs=1e-6)

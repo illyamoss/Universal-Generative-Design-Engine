@@ -98,6 +98,29 @@ class CadTranslateArguments(StrictModel):
     translation: TranslationVector
 
 
+AxisCoordinate = Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)]
+
+
+class RotationAngle(StrictModel):
+    value: float = Field(ge=-360, le=360, allow_inf_nan=False)
+    unit: Literal["deg"]
+
+
+class CadRotateArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    object_id: str = Field(min_length=1)
+    axis: tuple[AxisCoordinate, AxisCoordinate, AxisCoordinate]
+    pivot: TranslationVector
+    angle: RotationAngle
+
+    @field_validator("axis")
+    @classmethod
+    def nonzero_axis(cls, axis: tuple[float, float, float]) -> tuple[float, float, float]:
+        if max(abs(value) for value in axis) < 1e-6:
+            raise ValueError("axis must have a component with magnitude at least 1e-6")
+        return axis
+
+
 class CadBooleanArguments(StrictModel):
     backend: Literal["opencascade"] = "opencascade"
     target_id: str = Field(min_length=1)
@@ -120,6 +143,7 @@ class Operation(StrictModel):
         "geometry.cad_cylinder",
         "geometry.cad_extrude",
         "geometry.cad_translate",
+        "geometry.cad_rotate",
         "geometry.cad_boolean",
         "geometry.sphere",
         "geometry.cylinder",

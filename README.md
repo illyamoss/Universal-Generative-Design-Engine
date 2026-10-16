@@ -17,13 +17,14 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 - [Closed-profile CAD extrusion slice](docs/specifications/12-cad-profile-extrusion.md)
 - [Multiple objects and CAD placement slice](docs/specifications/13-multiple-objects-and-placement.md)
 - [Precision CAD booleans slice](docs/specifications/14-cad-booleans.md)
+- [Precision CAD rotation slice](docs/specifications/15-cad-rotation.md)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
 - [Original user specification](docs/reference/original-master-specification.md)
 
 The full original engineering scope and named technology stack are retained, with Blender added for artistic modeling, characters and presentation. Custom code is limited to integration, state, contracts, declarative recipes, orchestration, and verification. Numerical and geometry algorithms remain library responsibilities.
 
-Current status: Manifold-backed box, sphere and cylinder creation and OpenCASCADE-backed precision CAD box, sphere, cylinder, closed-profile extrusion, translation, and union/difference/intersection operations are implemented. CAD booleans replace the target, consume the tool in the active scene, preserve source assets in history, and report disconnected solid counts; empty results leave the scene unchanged. Workspaces hold up to 64 objects and retain applied-operation records and scoped scalar parameters. The viewer loads every object as a complete scene, with failed/stale-load protection and resource cleanup. CAD solids retain editable STEP artifacts and derived GLB previews with native measurements. Revisions are immutable and worker failures can retry safely. Full dependent rebuilds, mesh/field booleans, PyVista snapshots, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
+Current status: Manifold-backed box, sphere and cylinder creation and OpenCASCADE-backed precision CAD box, sphere, cylinder, closed-profile extrusion, translation, rotation, and union/difference/intersection operations are implemented. CAD booleans replace the target, consume the tool in the active scene, preserve source assets in history, and report disconnected solid counts; empty results leave the scene unchanged. Workspaces hold up to 64 objects and retain applied-operation records and scoped scalar parameters. The viewer loads every object as a complete scene, with failed/stale-load protection and resource cleanup. CAD solids retain editable STEP artifacts and derived GLB previews with native measurements. Revisions are immutable and worker failures can retry safely. Full dependent rebuilds, mesh/field booleans, PyVista snapshots, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
 
 ## Local Python environment
 

@@ -12,6 +12,7 @@ from design_engine.contracts import (
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
+    CadRotateArguments,
     CadSphereArguments,
     CadTranslateArguments,
     CylinderArguments,
@@ -40,6 +41,13 @@ class OperationDefinition:
 
 
 OPERATIONS = {
+    ("geometry.cad_rotate", 1): OperationDefinition(
+        "geometry.cad_rotate",
+        1,
+        CadRotateArguments,
+        backend="opencascade",
+        representation="opencascade_brep",
+    ),
     ("geometry.cad_boolean", 1): OperationDefinition(
         "geometry.cad_boolean",
         1,

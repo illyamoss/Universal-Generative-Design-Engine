@@ -27,6 +27,7 @@ from design_engine.contracts import (
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
+    CadRotateArguments,
     CadSphereArguments,
     CadTranslateArguments,
     CylinderArguments,
@@ -180,6 +181,7 @@ class Engine:
         creates_object = operation.name not in {
             "document.set_width",
             "geometry.cad_translate",
+            "geometry.cad_rotate",
             "geometry.cad_boolean",
         }
         if creates_object and len(objects) >= MAX_WORKSPACE_OBJECTS:
@@ -223,6 +225,30 @@ class Engine:
                     "tool_id": boolean.tool_id,
                     "target_native_artifact_id": target["native_artifact_id"],
                     "tool_native_artifact_id": tool["native_artifact_id"],
+                }
+                parameter_values = {}
+            elif operation.name == "geometry.cad_rotate":
+                rotation = CadRotateArguments.model_validate(operation.arguments)
+                target = next((item for item in objects if item["id"] == rotation.object_id), None)
+                if target is None:
+                    raise EngineError("not_found", "Object does not exist in source revision")
+                if target["representation"] != "opencascade_brep":
+                    raise EngineError(
+                        "unsupported_operation", "CAD rotation requires an OpenCASCADE object"
+                    )
+                primitive = target["primitive"]
+                object_id = rotation.object_id
+                cad_primitive = "cad_rotate"
+                recorded_parameters = {
+                    "axis": list(rotation.axis),
+                    "pivot": rotation.pivot.model_dump(mode="json"),
+                    "angle": rotation.angle.model_dump(mode="json"),
+                }
+                parameters = {
+                    **recorded_parameters,
+                    "source_step_path": str(
+                        self.artifact(request.workspace_id, target["native_artifact_id"])
+                    ),
                 }
                 parameter_values = {}
             elif operation.name == "geometry.cad_translate":

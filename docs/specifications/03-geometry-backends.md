@@ -1,6 +1,6 @@
 # 03 — Geometry and CAD backend contract
 
-Status: implementation contract v1; Manifold box/sphere/cylinder and OpenCASCADE box/sphere/cylinder, closed-profile extrusion, CAD translation, and CAD booleans are verified. The qualified subsets are defined in [12](12-cad-profile-extrusion.md), [13](13-multiple-objects-and-placement.md), and [14](14-cad-booleans.md). Mesh/field booleans and OpenVDB operations are not implemented. Depends on [design document](01-design-document.md) and [operation contracts](02-operation-contracts.md). Covers primitives, profiles, curves, fields, mesh solids, precision CAD, conversions, and native geometry validation.
+Status: implementation contract v1; Manifold box/sphere/cylinder and OpenCASCADE box/sphere/cylinder, closed-profile extrusion, CAD translation/rotation, and CAD booleans are verified. The qualified subsets are defined in [12](12-cad-profile-extrusion.md), [13](13-multiple-objects-and-placement.md), [14](14-cad-booleans.md), and [15](15-cad-rotation.md). Mesh/field booleans and OpenVDB operations are not implemented. Depends on [design document](01-design-document.md) and [operation contracts](02-operation-contracts.md). Covers primitives, profiles, curves, fields, mesh solids, precision CAD, conversions, and native geometry validation.
 
 ## Responsibilities and boundary
 

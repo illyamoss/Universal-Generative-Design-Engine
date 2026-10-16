@@ -24,7 +24,7 @@ from OCC.Core.BRepPrimAPI import (
     BRepPrimAPI_MakePrism,
     BRepPrimAPI_MakeSphere,
 )
-from OCC.Core.gp import gp_Pnt, gp_Trsf, gp_Vec
+from OCC.Core.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.STEPControl import (
@@ -184,6 +184,29 @@ def main() -> None:
         if not moved.IsDone():
             raise RuntimeError("OpenCASCADE could not translate the solid")
         shape = moved.Shape()
+    elif primitive == "cad_rotate":
+        axis, pivot, angle = parameters["axis"], parameters["pivot"], parameters["angle"]
+        if (
+            len(axis) != 3
+            or any(not math.isfinite(value) or abs(value) > 1 for value in axis)
+            or max(abs(value) for value in axis) < 1e-6
+            or pivot["unit"] != "mm"
+            or len(pivot["value"]) != 3
+            or any(not math.isfinite(value) or abs(value) > 10000 for value in pivot["value"])
+            or angle["unit"] != "deg"
+            or not math.isfinite(angle["value"])
+            or abs(angle["value"]) > 360
+        ):
+            raise ValueError("Invalid rotation axis, pivot or angle")
+        source = read_step(parameters["source_step_path"])
+        transform = gp_Trsf()
+        transform.SetRotation(
+            gp_Ax1(gp_Pnt(*pivot["value"]), gp_Dir(*axis)), math.radians(angle["value"])
+        )
+        rotated = BRepBuilderAPI_Transform(source, transform, True)
+        if not rotated.IsDone():
+            raise RuntimeError("OpenCASCADE could not rotate the solid")
+        shape = rotated.Shape()
     elif primitive == "cad_extrude":
         shape = extrude_profile(parameters)
     elif primitive == "cad_box":
@@ -225,10 +248,10 @@ def main() -> None:
     count = solid_count(shape)
     if count == 0 or not math.isfinite(volume) or volume <= 0:
         raise RuntimeError("OpenCASCADE returned no valid positive-volume solid")
-    if primitive == "cad_translate" and any(
+    if primitive in {"cad_translate", "cad_rotate"} and any(
         abs(value) > 10000 + TOLERANCE for point in bounds for value in point
     ):
-        raise ValueError("Translated geometry must remain within [-10000, 10000] mm")
+        raise ValueError("Transformed geometry must remain within [-10000, 10000] mm")
 
     writer = STEPControl_Writer()
     writer.Transfer(shape, STEPControl_AsIs)
