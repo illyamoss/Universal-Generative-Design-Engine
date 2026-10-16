@@ -32,6 +32,7 @@ from design_engine.contracts import (
     CadBoxArguments,
     CadCylinderArguments,
     CadExtrudeArguments,
+    CadLoftArguments,
     CadRevolveArguments,
     CadRotateArguments,
     CadSphereArguments,
@@ -363,6 +364,15 @@ class Engine:
                     "size_mm": list(cad_arguments.size.value),
                     "unit": "mm",
                 }
+                parameter_values = {}
+                object_id = created_object_id or self._id("obj")
+            elif operation.name == "geometry.cad_loft":
+                loft = CadLoftArguments.model_validate(operation.arguments)
+                primitive = "cad_loft"
+                cad_primitive = primitive
+                sections = [section.model_dump(mode="json") for section in loft.sections]
+                parameters = {"sections_mm": sections, "mode": loft.mode}
+                recorded_parameters = {"sections": sections, "mode": loft.mode, "unit": "mm"}
                 parameter_values = {}
                 object_id = created_object_id or self._id("obj")
             elif operation.name == "geometry.cad_revolve":

@@ -18,6 +18,7 @@ from OCC.Core.BRepBuilderAPI import (
 from OCC.Core.BRepCheck import BRepCheck_Analyzer
 from OCC.Core.BRepGProp import brepgprop
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
+from OCC.Core.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCC.Core.BRepPrimAPI import (
     BRepPrimAPI_MakeBox,
     BRepPrimAPI_MakeCylinder,
@@ -25,6 +26,7 @@ from OCC.Core.BRepPrimAPI import (
     BRepPrimAPI_MakeRevol,
     BRepPrimAPI_MakeSphere,
 )
+from OCC.Core.BRepTools import breptools
 from OCC.Core.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.IFSelect import IFSelect_RetDone
@@ -112,12 +114,12 @@ def measure(shape: object) -> tuple[float, list[list[float]]]:
     properties = GProp_GProps()
     brepgprop.VolumeProperties(shape, properties)
     bounds = Bnd_Box()
-    brepbndlib.Add(shape, bounds)
+    brepbndlib.AddOptimal(shape, bounds, False, False)
     values = bounds.Get()
     return properties.Mass(), [list(values[:3]), list(values[3:])]
 
 
-def profile_face(profile: object, *, radial: bool = False) -> object:
+def profile_face(profile: object, *, radial: bool = False, elevation: float = 0) -> object:
     if (
         not isinstance(profile, list)
         or not 3 <= len(profile) <= 128
@@ -139,7 +141,7 @@ def profile_face(profile: object, *, radial: bool = False) -> object:
         any(radius < 0 for radius, _ in profile) or not any(radius > 0 for radius, _ in profile)
     ):
         raise ValueError("revolution radii must be nonnegative with at least one positive radius")
-    points = [gp_Pnt(x, 0, y) if radial else gp_Pnt(x, y, 0) for x, y in profile]
+    points = [gp_Pnt(x, 0, y) if radial else gp_Pnt(x, y, elevation) for x, y in profile]
     # Ask the native library about coincident endpoints; never let it skip an edge silently.
     if any(
         start.IsEqual(end, TOLERANCE)
@@ -190,6 +192,44 @@ def revolve_profile(parameters: dict[str, Any]) -> object:
     return solid
 
 
+def loft_profiles(parameters: dict[str, Any]) -> object:
+    sections, mode = parameters["sections_mm"], parameters["mode"]
+    if (
+        not isinstance(sections, list)
+        or not 2 <= len(sections) <= 16
+        or mode not in {"ruled", "smooth"}
+    ):
+        raise ValueError("loft requires 2–16 sections and mode ruled or smooth")
+    loft = BRepOffsetAPI_ThruSections(True, mode == "ruled", TOLERANCE)
+    loft.CheckCompatibility(True)
+    previous_z = None
+    vertex_count = None
+    for section in sections:
+        if not isinstance(section, dict) or set(section) != {"z", "profile"}:
+            raise ValueError("loft sections require z and profile")
+        z, profile = section["z"], section["profile"]
+        if (
+            not isinstance(z, (int, float))
+            or not math.isfinite(z)
+            or abs(z) > 5000
+            or (previous_z is not None and z - previous_z <= TOLERANCE)
+            or not isinstance(profile, list)
+            or not 3 <= len(profile) <= 64
+            or (vertex_count is not None and len(profile) != vertex_count)
+        ):
+            raise ValueError("loft requires compatible profiles with increasing finite section Z")
+        face = profile_face(profile, elevation=z)
+        loft.AddWire(breptools.OuterWire(face))
+        previous_z, vertex_count = z, len(profile)
+    loft.Build()
+    if not loft.IsDone():
+        raise ValueError("OpenCASCADE could not loft the profiles")
+    solid = loft.Shape()
+    if solid.ShapeType() != TopAbs_SOLID or not BRepCheck_Analyzer(solid).IsValid():
+        raise ValueError("profile loft did not produce a valid solid")
+    return solid
+
+
 def main() -> None:
     request: dict[str, Any] = json.load(sys.stdin)
     primitive, parameters = request["primitive"], request["parameters"]
@@ -234,6 +274,8 @@ def main() -> None:
         if not rotated.IsDone():
             raise RuntimeError("OpenCASCADE could not rotate the solid")
         shape = rotated.Shape()
+    elif primitive == "cad_loft":
+        shape = loft_profiles(parameters)
     elif primitive == "cad_revolve":
         shape = revolve_profile(parameters)
     elif primitive == "cad_extrude":
@@ -277,10 +319,10 @@ def main() -> None:
     count = solid_count(shape)
     if count == 0 or not math.isfinite(volume) or volume <= 0:
         raise RuntimeError("OpenCASCADE returned no valid positive-volume solid")
-    if primitive in {"cad_translate", "cad_rotate"} and any(
+    if primitive in {"cad_translate", "cad_rotate", "cad_loft"} and any(
         abs(value) > 10000 + TOLERANCE for point in bounds for value in point
     ):
-        raise ValueError("Transformed geometry must remain within [-10000, 10000] mm")
+        raise ValueError("Geometry must remain within [-10000, 10000] mm")
 
     writer = STEPControl_Writer()
     writer.Transfer(shape, STEPControl_AsIs)
@@ -322,6 +364,7 @@ def main() -> None:
                 "volume_mm3": volume,
                 "solid_count": count,
                 "bounds_mm": bounds,
+                "bounds_method": "opencascade_optimal",
                 "backend": "opencascade",
                 "pythonocc_version": getattr(OCC, "VERSION", "unknown"),
                 "opencascade_version": opencascade_version(),

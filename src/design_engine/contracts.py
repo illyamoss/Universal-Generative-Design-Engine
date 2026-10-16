@@ -1,5 +1,6 @@
 """Narrow public contracts for the first implemented slice."""
 
+from itertools import pairwise
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -67,6 +68,38 @@ class CadExtrudeArguments(StrictModel):
         if len(set(vertices)) != len(vertices):
             raise ValueError("profile vertices must be unique; closure is implicit")
         return vertices
+
+
+class LoftSection(StrictModel):
+    z: ProfileCoordinate
+    profile: list[tuple[ProfileCoordinate, ProfileCoordinate]] = Field(min_length=3, max_length=64)
+
+    @field_validator("profile")
+    @classmethod
+    def unique_vertices(cls, vertices: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        if len(set(vertices)) != len(vertices):
+            raise ValueError("profile vertices must be unique; closure is implicit")
+        return vertices
+
+
+class CadLoftArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    sections: list[LoftSection] = Field(
+        min_length=2,
+        max_length=16,
+        description="Closed XY polygon sections on increasing world Z planes; native seam/orientation matching.",
+    )
+    mode: Literal["ruled", "smooth"]
+    unit: Literal["mm"]
+
+    @field_validator("sections")
+    @classmethod
+    def compatible_sections(cls, sections: list[LoftSection]) -> list[LoftSection]:
+        if len({len(section.profile) for section in sections}) != 1:
+            raise ValueError("loft sections must have the same vertex count")
+        if any(b.z - a.z <= 1e-6 for a, b in pairwise(sections)):
+            raise ValueError("section Z must increase by more than 1e-6 mm")
+        return sections
 
 
 class RevolutionAngle(StrictModel):
@@ -227,6 +260,7 @@ class Operation(StrictModel):
         "geometry.cad_cylinder",
         "geometry.cad_extrude",
         "geometry.cad_revolve",
+        "geometry.cad_loft",
         "geometry.cad_translate",
         "geometry.cad_rotate",
         "geometry.cad_boolean",

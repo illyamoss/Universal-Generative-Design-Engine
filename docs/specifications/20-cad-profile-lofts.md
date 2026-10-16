@@ -1,0 +1,15 @@
+# CAD profile lofts
+
+Status: accepted implementation slice v1; qualified with real OpenCASCADE fixtures and the full 216-test backend regression suite.
+
+`geometry.cad_loft` v1 creates one capped OpenCASCADE solid through `sections: [{z: number, profile: [[x,y], ...]}, ...]`, `unit: "mm"`, explicit `mode: "ruled" | "smooth"`, and optional `backend: "opencascade"`. Sections lie on world XY planes at their specified Z. Use existing rigid transforms to orient/place the result. Numeric section coordinates and Z accept millimeter parameter references through the existing contract.
+
+Require 2–16 sections, each with 3–64 unique vertices, the same vertex count across sections, and X/Y/Z coordinates in [-5000,5000] mm. Z must increase by more than 1e-6 mm between consecutive sections. Closure is implicit. Native face validation rejects degenerate/self-intersecting outlines. Profiles may have different sizes and XY offsets; clockwise, counterclockwise and cyclically shifted input outlines use OpenCASCADE's native compatibility matching. Correspondence is the pinned kernel's origin/orientation matching, not a promise of vertex-index correspondence or a user-specified twist. Mixed edge counts, holes, point endpoints, arbitrary section planes and explicit correspondence controls remain deferred.
+
+Build with `BRepOffsetAPI_ThruSections(isSolid=True, ruled=mode=="ruled", pres3d=1e-6)` and `CheckCompatibility(True)`. Ruled mode joins consecutive sections; smooth mode uses native approximation. Never substitute modes or change tolerance after a failed build. Require one valid positive-volume solid; invalid construction returns `invalid_input`, worker failure returns `backend_failure`, with existing atomic recovery and retry behavior.
+
+Use the shared managed STEP/GLB pipeline, generic CAD preview settings and STEP reload checks. Smooth surfaces can extend beyond their supplied sections; measure and enforce resulting world bounds within [-10000,10000] mm. Shared native measurement now uses `BRepBndLib.AddOptimal` without triangulation or tolerance enlargement, recording `bounds_method: "opencascade_optimal"`. This avoids conservative control-cage bounds, also after Boolean operations and rigid transforms. The full existing CAD suite qualifies that shared query change.
+
+Parameters, named alternatives, native Boolean composition, atomic batches, stable object IDs, source asset preservation and immutable history apply unchanged. No custom interpolation, meshing, surface fitting or bounds algorithm is added.
+
+Acceptance: analytic prisms, offset prisms, two-section frustums and multisection ruled bodies; a symmetric three-section smooth loft has independently derived volume and precise bounds distinct from its control cage. Check reversed/mixed winding and cyclic seam input, mesh closure/volume/units, STEP round trips, parameter rebuilds, downstream Boolean/placement, failure cleanup and corrected retry. Exercise discovery and execution through MCP and add the native fixtures to required CI. Arbitrary smooth-profile dimensions are native interpolation results, not a promise of linear area interpolation.
