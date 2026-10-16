@@ -12,13 +12,14 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 - [First vertical slice](docs/specifications/07-first-vertical-slice.md)
 - [Primitive expansion slice](docs/specifications/08-primitive-expansion.md)
 - [OpenCASCADE worker qualification](docs/specifications/09-opencascade-worker-qualification.md)
+- [Precision CAD box slice](docs/specifications/10-precision-cad-box.md)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
 - [Original user specification](docs/reference/original-master-specification.md)
 
 The full original engineering scope and named technology stack are retained, with Blender added for artistic modeling, characters and presentation. Custom code is limited to integration, state, contracts, declarative recipes, orchestration, and verification. Numerical and geometry algorithms remain library responsibilities.
 
-Current status: Manifold-backed box, sphere and cylinder creation is implemented and verified. Workspaces retain immutable revisions and measurements, export GLB previews, and recover from a real worker crash with a safe retry. The isolated OpenCASCADE runtime passed a B-Rep/STEP probe, but its application operation is not implemented yet. PyVista snapshots and the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
+Current status: Manifold-backed box, sphere and cylinder creation and the OpenCASCADE-backed precision CAD box are implemented. CAD boxes retain an editable STEP artifact and derived GLB preview with native measurements. Workspaces retain immutable revisions and recover from a real Manifold worker crash with a safe retry. PyVista snapshots and the broader geometry, Blender, physics, optimization, and manufacturing capabilities remain unverified or unimplemented.
 
 ## Local Python environment
 
@@ -41,7 +42,7 @@ npm run dev --prefix viewer
 
 MCP connects at `http://127.0.0.1:8000/mcp/`. Use `engine_initialize_workspace`, then `engine_get_capabilities` and `engine_execute` with a `geometry.box` operation. The viewer opens a workspace ID at its local Vite address and loads the current GLB. The `/api` HTTP routes expose the same workspace/revision/artifact data to the viewer.
 
-CI runs these gates for each push and pull request. Python checks: `.venv/bin/ruff format --check src tests`, `.venv/bin/ruff check src tests`, `.venv/bin/mypy src`, and `.venv/bin/pytest -q`. Viewer checks: `npm run format:check --prefix viewer`, `npm run lint --prefix viewer`, and `npm run build --prefix viewer`.
+CI runs these gates for each push and pull request, including the macOS ARM64 real OpenCASCADE integration job. Python checks: `.venv/bin/ruff format --check src tests`, `.venv/bin/ruff check src tests`, `.venv/bin/mypy src`, and `.venv/bin/pytest -q`. Viewer checks: `npm run format:check --prefix viewer`, `npm run lint --prefix viewer`, and `npm run build --prefix viewer`.
 
 Blender and other native backends will use their separately qualified environments. Local state is stored under `.data/` by default and is ignored by Git.
 

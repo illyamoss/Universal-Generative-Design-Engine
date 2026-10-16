@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from design_engine.contracts import (
     BoxArguments,
+    CadBoxArguments,
     CylinderArguments,
     SetWidthArguments,
     SphereArguments,
@@ -33,6 +34,13 @@ class OperationDefinition:
 
 OPERATIONS = {
     ("geometry.box", 1): OperationDefinition("geometry.box", 1, BoxArguments),
+    ("geometry.cad_box", 1): OperationDefinition(
+        "geometry.cad_box",
+        1,
+        CadBoxArguments,
+        backend="opencascade",
+        representation="opencascade_brep",
+    ),
     ("geometry.sphere", 1): OperationDefinition("geometry.sphere", 1, SphereArguments),
     ("geometry.cylinder", 1): OperationDefinition("geometry.cylinder", 1, CylinderArguments),
     ("document.set_width", 1): OperationDefinition("document.set_width", 1, SetWidthArguments),

@@ -1,0 +1,57 @@
+"""Subprocess boundary for the isolated OpenCASCADE worker."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import trimesh
+
+
+class BackendFailure(Exception):
+    """The OpenCASCADE worker failed or returned invalid output."""
+
+
+def create_box(size_mm: tuple[float, float, float], step: Path, stl: Path) -> dict[str, Any]:
+    repository = Path(__file__).resolve().parents[3]
+    worker = repository / "worker-envs" / "opencascade" / "worker.py"
+    default_python = repository / ".data" / "native-workers" / "opencascade" / "bin" / "python"
+    python = os.environ.get("UGDE_OCC_PYTHON", str(default_python))
+    request = {"size_mm": size_mm, "step_path": str(step), "stl_path": str(stl)}
+    try:
+        completed = subprocess.run(
+            [python, str(worker)],
+            input=json.dumps(request),
+            text=True,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise BackendFailure(f"OpenCASCADE worker could not complete: {exc}") from exc
+    if completed.returncode != 0:
+        raise BackendFailure(
+            f"OpenCASCADE worker exited with code {completed.returncode}: "
+            f"{completed.stderr[-2000:]}"
+        )
+    measurements: dict[str, Any] | None = None
+    for line in completed.stdout.splitlines():
+        try:
+            candidate = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict) and "volume_mm3" in candidate:
+            measurements = candidate
+    if measurements is None or not step.is_file() or not stl.is_file():
+        raise BackendFailure("OpenCASCADE worker returned incomplete artifacts or measurements")
+    return measurements
+
+
+def stl_to_glb(stl: Path, output: Path) -> None:
+    mesh = trimesh.load(stl, force="mesh")
+    mesh.apply_scale(0.001)  # type: ignore[no-untyped-call]  # trimesh exposes no method stubs.
+    exported = mesh.export(file_type="glb")  # type: ignore[call-arg,no-untyped-call]  # trimesh is untyped.
+    if not isinstance(exported, bytes):
+        raise BackendFailure("trimesh GLB writer returned non-binary output")
+    output.write_bytes(exported)

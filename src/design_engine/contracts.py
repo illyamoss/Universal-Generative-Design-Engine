@@ -28,6 +28,11 @@ class BoxArguments(StrictModel):
     size: LengthVector
 
 
+class CadBoxArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    size: LengthVector
+
+
 class SphereArguments(StrictModel):
     backend: Literal["manifold3d"] = "manifold3d"
     radius: float = Field(gt=0, le=5000, allow_inf_nan=False)
@@ -51,6 +56,7 @@ class Operation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
     name: Literal[
         "geometry.box",
+        "geometry.cad_box",
         "geometry.sphere",
         "geometry.cylinder",
         "document.set_width",

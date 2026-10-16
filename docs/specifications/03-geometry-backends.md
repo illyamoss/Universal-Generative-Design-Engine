@@ -1,6 +1,6 @@
 # 03 — Geometry and CAD backend contract
 
-Status: implementation contract v1; Manifold box/sphere/cylinder operations are verified and the isolated OpenCASCADE runtime is qualified. No public OpenCASCADE CAD operation or OpenVDB operation is implemented. Depends on [design document](01-design-document.md) and [operation contracts](02-operation-contracts.md). Covers primitives, profiles, curves, fields, mesh solids, precision CAD, conversions, and native geometry validation.
+Status: implementation contract v1; Manifold box/sphere/cylinder and the OpenCASCADE CAD box are verified. The OpenVDB operations are not implemented. Depends on [design document](01-design-document.md) and [operation contracts](02-operation-contracts.md). Covers primitives, profiles, curves, fields, mesh solids, precision CAD, conversions, and native geometry validation.
 
 ## Responsibilities and boundary
 

@@ -21,13 +21,6 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     def capabilities() -> dict[str, Any]:
         available = {definition.name: definition.capability() for definition in OPERATIONS.values()}
-        available["opencascade"] = {
-            "status": "unverified",
-            "reason": (
-                "pythonocc-core worker environment is not qualified for the pinned Python runtime; "
-                "this slice uses the qualified Manifold route"
-            ),
-        }
         available["pyvista.snapshot"] = {
             "status": "unverified",
             "reason": "Headless render not qualified",
@@ -54,9 +47,10 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     @mcp.tool()
     def engine_generate_primitive(request: ExecuteRequest) -> dict[str, Any]:
-        """Create a qualified Manifold primitive through the shared operation path."""
+        """Create a registered primitive through the shared operation path."""
         if request.operations[0].name not in {
             "geometry.box",
+            "geometry.cad_box",
             "geometry.sphere",
             "geometry.cylinder",
         }:
@@ -64,7 +58,10 @@ def build_app(data_root: Path | None = None) -> FastAPI:
                 "status": "failed",
                 "error": {
                     "code": "invalid_input",
-                    "message": "Expected geometry.box, geometry.sphere, or geometry.cylinder",
+                    "message": (
+                        "Expected geometry.box, geometry.cad_box, geometry.sphere, "
+                        "or geometry.cylinder"
+                    ),
                 },
             }
         return engine_execute(request)
@@ -148,7 +145,8 @@ def build_app(data_root: Path | None = None) -> FastAPI:
     def get_artifact(workspace_id: str, artifact_id: str) -> FileResponse:
         try:
             return FileResponse(
-                engine.artifact(workspace_id, artifact_id), media_type="model/gltf-binary"
+                engine.artifact(workspace_id, artifact_id),
+                media_type=engine.artifact_media_type(workspace_id, artifact_id),
             )
         except EngineError as exc:
             raise HTTPException(

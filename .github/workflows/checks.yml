@@ -26,6 +26,31 @@ jobs:
       - name: Real Manifold integration
         run: .venv/bin/pytest -q
 
+  opencascade:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+      - name: Install locked OpenCASCADE worker
+        run: conda create --yes --prefix .data/native-workers/opencascade --file worker-envs/opencascade/conda-osx-arm64.lock
+      - name: Probe native B-Rep and STEP runtime
+        run: .data/native-workers/opencascade/bin/python worker-envs/opencascade/probe.py
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install application environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.lock
+          .venv/bin/python -m pip install --no-deps -e .
+      - name: Required real OpenCASCADE application integration
+        env:
+          UGDE_OCC_PYTHON: .data/native-workers/opencascade/bin/python
+          UGDE_REQUIRE_OCC: '1'
+        run: .venv/bin/pytest -q tests/test_opencascade.py
+
   viewer:
     runs-on: ubuntu-latest
     steps:

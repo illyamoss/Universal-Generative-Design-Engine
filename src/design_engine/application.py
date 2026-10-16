@@ -13,8 +13,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from design_engine.adapters.manifold import BackendFailure, create_primitive
+from design_engine.adapters.opencascade import BackendFailure as OccBackendFailure
+from design_engine.adapters.opencascade import create_box, stl_to_glb
 from design_engine.contracts import (
     BoxArguments,
+    CadBoxArguments,
     CylinderArguments,
     ExecuteRequest,
     SetWidthArguments,
@@ -164,6 +167,7 @@ class Engine:
         parameters: dict[str, Any]
         recorded_parameters: dict[str, Any]
         parameter_values: dict[str, float]
+        cad_size: tuple[float, float, float] | None = None
         object_id: str
         try:
             if operation.name == "geometry.box":
@@ -175,6 +179,14 @@ class Engine:
                     "unit": "mm",
                 }
                 parameter_values = {"width": box_arguments.size.value[0]}
+                object_id = self._id("obj")
+            elif operation.name == "geometry.cad_box":
+                cad_arguments = CadBoxArguments.model_validate(operation.arguments)
+                primitive = "cad_box"
+                cad_size = cad_arguments.size.value
+                parameters = {"size_mm": cad_size}
+                recorded_parameters = {"size_mm": list(cad_size), "unit": "mm"}
+                parameter_values = {}
                 object_id = self._id("obj")
             elif operation.name == "geometry.sphere":
                 sphere_arguments = SphereArguments.model_validate(operation.arguments)
@@ -222,18 +234,39 @@ class Engine:
             raise EngineError("invalid_input", "Current slices support one object per workspace")
         with tempfile.TemporaryDirectory(prefix="ugde-") as temporary:
             preview = Path(temporary) / "preview.glb"
+            artifact_payloads: list[tuple[str, str, bytes]] = []
             try:
-                measurements = create_primitive(primitive, parameters, preview)
-            except (BackendFailure, subprocess.TimeoutExpired) as exc:
+                if cad_size is None:
+                    measurements = create_primitive(primitive, parameters, preview)
+                else:
+                    step = Path(temporary) / "source.step"
+                    stl = Path(temporary) / "preview-source.stl"
+                    measurements = create_box(cad_size, step, stl)
+                    stl_to_glb(stl, preview)
+                    artifact_payloads.append(("model/step", ".step", step.read_bytes()))
+            except (
+                BackendFailure,
+                OccBackendFailure,
+                subprocess.TimeoutExpired,
+                OSError,
+                ValueError,
+            ) as exc:
                 raise EngineError("backend_failure", str(exc)) from exc
-            data = preview.read_bytes()
-            content_hash = hashlib.sha256(data).hexdigest()
-            artifact_id = self._id("art")
-            artifact_path = self.root / "artifacts" / f"{content_hash}.glb"
-            if not artifact_path.exists():
-                temporary_artifact = self.root / "artifacts" / f".{uuid.uuid4().hex}.tmp"
-                temporary_artifact.write_bytes(data)
-                os.replace(temporary_artifact, artifact_path)
+            artifact_payloads.append(("model/gltf-binary", ".glb", preview.read_bytes()))
+            published: list[tuple[str, str, str, int]] = []
+            for media_type, extension, data in artifact_payloads:
+                content_hash = hashlib.sha256(data).hexdigest()
+                artifact_id = self._id("art")
+                artifact_path = self.root / "artifacts" / f"{content_hash}{extension}"
+                if not artifact_path.exists():
+                    temporary_artifact = self.root / "artifacts" / f".{uuid.uuid4().hex}.tmp"
+                    temporary_artifact.write_bytes(data)
+                    os.replace(temporary_artifact, artifact_path)
+                published.append(
+                    (artifact_id, media_type, f"artifacts/{content_hash}{extension}", len(data))
+                )
+            native_artifact_id = published[0][0] if cad_size is not None else None
+            artifact_id = published[-1][0]
             revision_id = self._id("rev")
             new_document = json.loads(json.dumps(document))
             for name, value in parameter_values.items():
@@ -245,12 +278,16 @@ class Engine:
                     "id": object_id,
                     "label": primitive.title(),
                     "primitive": primitive,
-                    "representation": "manifold_mesh",
+                    "representation": "opencascade_brep"
+                    if cad_size is not None
+                    else "manifold_mesh",
                     "size_mm": size_mm,
                     "preview_artifact_id": artifact_id,
                     "measurements": measurements,
                 }
             ]
+            if native_artifact_id is not None:
+                new_document["objects"][0]["native_artifact_id"] = native_artifact_id
             new_document["operations"] = [
                 {
                     "id": operation.id,
@@ -269,6 +306,9 @@ class Engine:
                     operation.id: {
                         "object_id": object_id,
                         "artifact_id": artifact_id,
+                        **(
+                            {"native_artifact_id": native_artifact_id} if native_artifact_id else {}
+                        ),
                         "measurements": measurements,
                     }
                 },
@@ -295,17 +335,18 @@ class Engine:
                         json.dumps(new_document),
                     ),
                 )
-                connection.execute(
-                    "INSERT OR IGNORE INTO artifacts VALUES (?,?,?,?,?,?)",
-                    (
-                        artifact_id,
-                        request.workspace_id,
-                        revision_id,
-                        "model/gltf-binary",
-                        f"artifacts/{content_hash}.glb",
-                        len(data),
-                    ),
-                )
+                for published_id, media_type, relative_path, size_bytes in published:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO artifacts VALUES (?,?,?,?,?,?)",
+                        (
+                            published_id,
+                            request.workspace_id,
+                            revision_id,
+                            media_type,
+                            relative_path,
+                            size_bytes,
+                        ),
+                    )
                 connection.execute(
                     "INSERT INTO executions VALUES (?,?,?,?)",
                     (request.workspace_id, request.idempotency_key, digest, json.dumps(result)),
@@ -322,3 +363,13 @@ class Engine:
                 raise EngineError("not_found", "Artifact does not exist")
             relative_path: str = row["relative_path"]
             return self.root / relative_path
+
+    def artifact_media_type(self, workspace_id: str, artifact_id: str) -> str:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT mime_type FROM artifacts WHERE workspace_id=? AND id=?",
+                (workspace_id, artifact_id),
+            ).fetchone()
+            if row is None:
+                raise EngineError("not_found", "Artifact does not exist")
+            return str(row["mime_type"])
