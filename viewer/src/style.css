@@ -74,6 +74,40 @@ button {
 #inspection input[type="number"] {
   width: 100px;
 }
+#result-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid #3a5869;
+  border-radius: 6px;
+}
+#result-controls legend {
+  padding: 0 6px;
+  color: #b9d7e6;
+}
+#result-controls input[aria-label="Analysis execution ID"] {
+  min-width: 190px;
+}
+#field-legend {
+  display: grid;
+  gap: 4px;
+  min-width: 220px;
+}
+#field-legend[hidden] {
+  display: none;
+}
+#field-legend span {
+  height: 10px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #0000f2, #00edff, #00ff00, #ffed00, #f20000);
+}
+#field-legend small {
+  color: #d6e1e8;
+}
 select {
   max-width: 180px;
   padding: 8px;

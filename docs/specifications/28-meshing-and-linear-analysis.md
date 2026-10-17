@@ -72,8 +72,9 @@ Render native nodal values with SI quantity/component labels, converting coordin
 for the existing camera contract. VTK handles surface extraction/clipping and scalar
 mapping. Record actual visible field range and display range separately. Solver-generated
 nodal stress/flux recovery is identified as such; native integration-point outputs remain
-available. Native MCP image aliases reuse this handler. Browser result overlays remain a
-later UI capability; VTU fields and snapshots are available immediately.
+available. Native MCP image aliases reuse this handler. The browser can request a
+revision-pinned colored surface overlay through `inspection.result_overlay`; VTU fields remain
+the authoritative numerical result and the GLB overlay is disposable derived evidence.
 
 ## Queued execution
 

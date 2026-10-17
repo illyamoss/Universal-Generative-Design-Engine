@@ -84,6 +84,14 @@ class ResultSnapshotArguments(SnapshotArguments):
         return self
 
 
+class ResultOverlayArguments(StrictModel):
+    object_ids: list[str] = Field(min_length=1, max_length=1)
+    unit: Literal["mm"]
+    analysis_execution_id: str = Field(min_length=1, max_length=200)
+    field: Literal["DISP", "STRESS", "TOSTRAIN", "FORC", "NDTEMP", "FLUX", "RFL", "ERROR"]
+    component: int = Field(default=0, ge=0, le=5)
+
+
 class ClearanceArguments(StrictModel):
     target_id: str = Field(min_length=1)
     tool_id: str = Field(min_length=1)
@@ -109,6 +117,7 @@ class InspectionOperation(StrictModel):
         "inspection.section",
         "inspection.snapshot",
         "inspection.result_snapshot",
+        "inspection.result_overlay",
     ]
     version: Literal[1] = 1
     arguments: dict[str, object]

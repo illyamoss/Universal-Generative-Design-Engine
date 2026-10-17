@@ -52,6 +52,7 @@ from design_engine.import_contracts import CadImportArguments
 from design_engine.inspection_contracts import (
     AssemblyInterferenceArguments,
     ClearanceArguments,
+    ResultOverlayArguments,
     ResultSnapshotArguments,
     SectionArguments,
     SnapshotArguments,
@@ -174,6 +175,14 @@ OPERATIONS = {
         1,
         ResultSnapshotArguments,
         backend="pyvista",
+        representation="analysis_evidence",
+        effect="derive",
+    ),
+    ("inspection.result_overlay", 1): OperationDefinition(
+        "inspection.result_overlay",
+        1,
+        ResultOverlayArguments,
+        backend="pyvista/vtk/trimesh",
         representation="analysis_evidence",
         effect="derive",
     ),

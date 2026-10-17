@@ -1,6 +1,6 @@
 # 04 — Engineering inspection and viewer contract
 
-Status: implementation contract v2. The Three.js viewer displays current geometry with complete-scene loading, runtime response validation and resource cleanup verified by logic and Chromium tests. Revision-pinned PyVista sections/snapshots and viewer isolation, opacity, clipping and camera controls follow [25](25-engineering-inspection.md). Solved-field PyVista snapshots follow [28](28-meshing-and-linear-analysis.md); browser result-field overlays remain unimplemented. Depends on [01](01-design-document.md), [02](02-operation-contracts.md) and [03](03-geometry-backends.md).
+Status: implementation contract v3. The Three.js viewer displays current geometry with complete-scene loading, runtime response validation and resource cleanup verified by logic and Chromium tests. Revision-pinned PyVista sections/snapshots and viewer isolation, opacity, clipping and camera controls follow [25](25-engineering-inspection.md). Solved-field PyVista snapshots and colored GLB result surfaces are available for qualified linear analyses. The browser can request and display a revision-pinned field overlay; native result mapping uses VTK surface extraction and lookup tables, and GLB writing uses Trimesh. Depends on [01](01-design-document.md), [02](02-operation-contracts.md) and [03](03-geometry-backends.md).
 
 ## Technical presentation
 
@@ -10,7 +10,7 @@ Native CAD, mesh and field artifacts remain authoritative. Preview conversions d
 
 Snapshots record source revision, absolute camera, resolution, conversion tolerances and backend version. Return MCP image content with the same revision metadata. Qualify the actual offscreen rendering backend; missing graphics support fails explicitly. Asynchronous scene loads must never replace a newer selection with stale results.
 
-Engineering overlays identify scalar/vector quantity, units, normalization, load case and source revision. Missing, invalid and stale results must be visually distinct from low values. Field mapping and interpolation use qualified library facilities. Do not advertise overlays until real solver-result fixtures pass.
+Engineering overlays identify scalar/vector quantity, units, selected component, visible field range, analysis execution and source revision. The current overlay replaces the analyzed part's preview with its solver surface, colored by VTK's lookup table; other assembly parts remain visible. Missing, invalid and stale results remain errors and never appear as low values. Field mapping and interpolation use qualified library facilities. Overlay geometry follows the native solver surface and uses its SI meter coordinates to match the preview frame; the legend reports the field's native units.
 
 ## Acceptance
 
@@ -19,6 +19,8 @@ Engineering overlays identify scalar/vector quantity, units, normalization, load
 - **V3:** section and snapshot artifacts identify their source revision and conversion tolerances; empty sections are explicit.
 - **V4:** failed/stale asynchronous loads preserve the current selection and release obsolete rendering resources.
 - **V5:** technical screenshots agree with independent bounds, clearance and section measurements within declared tolerances.
-- **V6:** qualify future result overlays against known field values and stale-result cases before reporting support.
+- **V6:** result overlays reopen as GLB with known field ranges, nonconstant colors, matching geometry bounds and stale-revision rejection. The browser requests overlays for the selected part, shows the quantity/component/unit/range, replaces only that part's preview, and clears the overlay without changing the design.
+
+The current field scale uses VTK's built-in lookup table and reports its numeric range. A richer interactive legend, vector glyphs, multi-object fields and refinement/convergence visualization remain future work. The overlay is derived evidence, not geometry and not a design revision.
 
 Blender, character creation and artistic authoring are outside the industrial engineering scope.

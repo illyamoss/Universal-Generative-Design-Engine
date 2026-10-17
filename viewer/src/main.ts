@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { disposeObject, loadPreviews, revisionPreviews, workspaceRevision } from "./scene";
-import { InspectionControls } from "./inspection";
+import { InspectionControls, type ResultOverlay } from "./inspection";
 import "./style.css";
 
 const app = document.querySelector<HTMLElement>("#app");
@@ -31,6 +31,85 @@ const inspection = new InspectionControls(
   renderer,
   camera,
   controls,
+);
+const loader = new GLTFLoader();
+let currentWorkspaceId = "";
+let currentRevisionId = "";
+inspection.setResultLoader(
+  async (objectId, executionId, field, component): Promise<ResultOverlay> => {
+    const response = await fetch("/api/inspect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        workspace_id: currentWorkspaceId,
+        source_revision: currentRevisionId,
+        idempotency_key: crypto.randomUUID(),
+        operation: {
+          id: "viewer-result-overlay",
+          name: "inspection.result_overlay",
+          arguments: {
+            object_ids: [objectId],
+            unit: "mm",
+            analysis_execution_id: executionId,
+            field,
+            component,
+          },
+        },
+      }),
+    });
+    const payload: unknown = await response.json();
+    if (!response.ok) {
+      const detail =
+        typeof payload === "object" && payload !== null && "detail" in payload
+          ? (payload as { detail?: { message?: string } }).detail?.message
+          : undefined;
+      throw new Error(detail ?? "The field could not be derived for this revision");
+    }
+    if (
+      typeof payload !== "object" ||
+      payload === null ||
+      !("outputs" in payload) ||
+      typeof payload.outputs !== "object" ||
+      payload.outputs === null
+    ) {
+      throw new Error("The analysis field response is invalid");
+    }
+    const output = (payload.outputs as Record<string, unknown>).overlay;
+    if (
+      typeof output !== "object" ||
+      output === null ||
+      !("artifact_id" in output) ||
+      typeof output.artifact_id !== "string" ||
+      !("measurements" in output) ||
+      typeof output.measurements !== "object" ||
+      output.measurements === null
+    ) {
+      throw new Error("The analysis field artifact is missing");
+    }
+    const measurements = output.measurements as Record<string, unknown>;
+    if (
+      typeof measurements.field !== "string" ||
+      typeof measurements.component_name !== "string" ||
+      typeof measurements.field_unit !== "string" ||
+      !Array.isArray(measurements.visible_field_range) ||
+      measurements.visible_field_range.length !== 2 ||
+      typeof measurements.visible_field_range[0] !== "number" ||
+      typeof measurements.visible_field_range[1] !== "number"
+    ) {
+      throw new Error("The analysis field metadata is invalid");
+    }
+    const artifactPath = `/api/workspaces/${encodeURIComponent(currentWorkspaceId)}/artifacts/${encodeURIComponent(output.artifact_id)}`;
+    const artifact = await fetch(artifactPath);
+    if (!artifact.ok) throw new Error("The analysis field mesh could not be loaded");
+    const gltf = await loader.parseAsync(await artifact.arrayBuffer(), "");
+    return {
+      object: gltf.scene,
+      field: measurements.field,
+      componentName: measurements.component_name,
+      unit: measurements.field_unit,
+      range: [measurements.visible_field_range[0], measurements.visible_field_range[1]],
+    };
+  },
 );
 let model: THREE.Object3D | null = null;
 let generation = 0;
@@ -75,7 +154,6 @@ async function openWorkspace(workspaceId: string) {
     if (!revisionResponse.ok) throw new Error("Revision could not be loaded");
     const revision: unknown = await revisionResponse.json();
     const objects = revisionPreviews(revision, workspaceId, revisionId);
-    const loader = new GLTFLoader();
     const group = await loadPreviews(objects, async (artifactId) => {
       const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/artifacts/${encodeURIComponent(artifactId)}`;
       const response = await fetch(path, { signal });
@@ -92,10 +170,13 @@ async function openWorkspace(workspaceId: string) {
       disposeObject(group);
       throw new Error("Object previews contain no visible geometry");
     }
+    currentWorkspaceId = workspaceId;
+    currentRevisionId = revisionId;
+    inspection.setContext(revisionId);
+    inspection.setModel(group, objects);
     if (model) disposeObject(model);
     model = group;
     scene.add(model);
-    inspection.setModel(group, objects);
     const center = bounds.getCenter(new THREE.Vector3());
     const radius = Math.max(bounds.getSize(new THREE.Vector3()).length(), 0.01);
     controls.target.copy(center);

@@ -344,6 +344,58 @@ def test_result_snapshot_has_units_and_rejects_stale_sources(tmp_path, field_nam
 
 
 @pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_result_overlay_exports_colored_surface_in_viewer_units(tmp_path):
+    import trimesh
+
+    from design_engine.inspection_contracts import InspectRequest
+
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "bar", [100, 10, 10])
+    identity = made["outputs"]["bar"]["object_id"]
+    revision = made["result_revision"]
+    solved = engine.analyze(
+        request(workspace, revision, "analysis.thermal", thermal(identity), key="thermal-overlay")
+    )
+    assert solved["status"] == "succeeded", solved
+    query = InspectRequest.model_validate(
+        {
+            "workspace_id": workspace,
+            "source_revision": revision,
+            "idempotency_key": "thermal-overlay-viewer",
+            "operation": {
+                "id": "overlay",
+                "name": "inspection.result_overlay",
+                "arguments": {
+                    "object_ids": [identity],
+                    "unit": "mm",
+                    "analysis_execution_id": solved["execution_id"],
+                    "field": "NDTEMP",
+                    "component": 0,
+                },
+            },
+        }
+    )
+    result = engine.inspect(query)
+    assert result["status"] == "succeeded", result
+    output = result["outputs"]["overlay"]
+    measurements = output["measurements"]
+    assert measurements["field_unit"] == "K"
+    assert measurements["visible_field_range"] == pytest.approx([300, 400], rel=3e-5)
+    assert measurements["coordinate_unit"] == "m"
+    path = engine.artifact(workspace, output["artifact_id"])
+    assert path.read_bytes().startswith(b"glTF")
+    assert engine.artifact_media_type(workspace, output["artifact_id"]) == "model/gltf-binary"
+    overlay = trimesh.load(path, force="mesh")
+    assert np.allclose(overlay.bounds, [[0, 0, 0], [0.1, 0.01, 0.01]], atol=1e-8, rtol=0)
+    assert len(np.unique(overlay.visual.vertex_colors, axis=0)) > 1
+    changed = box(engine, workspace, revision, "newer-revision", [1, 1, 1])
+    query.source_revision = changed["result_revision"]
+    query.idempotency_key = "stale-thermal-overlay"
+    with pytest.raises(EngineError, match="source revision"):
+        engine.inspect(query)
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
 def test_prescribed_nodal_heat_balances_the_fixed_temperature_boundary(tmp_path):
     engine, workspace, revision = start(tmp_path)
     made = box(engine, workspace, revision, "bar", [100, 10, 10])

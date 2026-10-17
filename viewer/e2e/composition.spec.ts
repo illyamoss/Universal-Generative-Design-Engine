@@ -20,6 +20,7 @@ async function createScene(request: APIRequestContext, count: number) {
   const workspaceId = text(workspace.workspace_id);
   let revisionId = text(workspace.result_revision);
   const artifacts: string[] = [];
+  const objectIds: string[] = [];
   for (let index = 0; index < count; index++) {
     const id = `part-${index}`;
     const response = await request.post("/api/execute", {
@@ -42,9 +43,11 @@ async function createScene(request: APIRequestContext, count: number) {
     expect(response.ok()).toBeTruthy();
     const result = record(await response.json());
     revisionId = text(result.result_revision);
-    artifacts.push(text(record(record(result.outputs)[id]).artifact_id));
+    const output = record(record(result.outputs)[id]);
+    artifacts.push(text(output.artifact_id));
+    objectIds.push(text(output.object_id));
   }
-  return { workspaceId, revisionId, artifacts };
+  return { workspaceId, revisionId, artifacts, objectIds };
 }
 
 async function open(page: Page, workspaceId: string) {
@@ -81,6 +84,49 @@ test("inspection controls isolate, clip and reset when a revision loads", async 
   await expect(page.getByLabel("Isolate selected object")).not.toBeChecked();
   await expect(page.getByLabel("Clipping axis")).toHaveValue("");
   await expect(selected).toHaveValue("");
+});
+
+test("loads a revision-pinned analysis surface and can clear it", async ({ page, request }) => {
+  const scene = await createScene(request, 1);
+  await page.route("**/api/inspect", async (route) => {
+    const body = record(route.request().postDataJSON());
+    expect(body.source_revision).toBe(scene.revisionId);
+    const operation = record(body.operation);
+    expect(operation.name).toBe("inspection.result_overlay");
+    const arguments_ = record(operation.arguments);
+    expect(arguments_.field).toBe("NDTEMP");
+    expect(arguments_.analysis_execution_id).toBe("thermal-run");
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "succeeded",
+        outputs: {
+          overlay: {
+            artifact_id: scene.artifacts[0],
+            measurements: {
+              field: "NDTEMP",
+              component_name: "NDTEMP",
+              field_unit: "K",
+              visible_field_range: [300, 400],
+            },
+          },
+        },
+      }),
+    });
+  });
+  await page.goto(`/#${scene.workspaceId}`);
+  await expect(page.locator("#status")).toContainText(scene.revisionId);
+  const objectId = scene.objectIds[0];
+  if (!objectId) throw new Error("Expected one selected object");
+  await page.getByLabel("Selected object", { exact: true }).selectOption(objectId);
+  await page.getByLabel("Analysis execution ID").fill("thermal-run");
+  await page.getByLabel("Analysis field", { exact: true }).selectOption("NDTEMP");
+  await page.getByRole("button", { name: "Show analysis field" }).click();
+  await expect(page.getByLabel("Analysis field status")).toContainText("NDTEMP.NDTEMP · K");
+  await expect(page.getByLabel("Field legend")).toBeVisible();
+  await page.getByRole("button", { name: "Clear analysis field" }).click();
+  await expect(page.getByLabel("Field legend")).toBeHidden();
 });
 
 test("loads every real object preview before announcing a revision", async ({ page, request }) => {

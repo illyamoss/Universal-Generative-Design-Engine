@@ -270,10 +270,17 @@ class Engine:
             sources: list[dict[str, Any]] = []
             conversions: list[dict[str, Any]] = []
             output_path = temporary / (
-                "snapshot.png" if operation.name.endswith("snapshot") else "section.vtp"
+                "snapshot.png"
+                if operation.name.endswith("snapshot")
+                else "overlay.glb"
+                if operation.name == "inspection.result_overlay"
+                else "section.vtp"
             )
             try:
-                if operation.name == "inspection.result_snapshot":
+                if operation.name in {
+                    "inspection.result_snapshot",
+                    "inspection.result_overlay",
+                }:
                     with self._connect() as connection:
                         row = connection.execute(
                             "SELECT result FROM executions WHERE workspace_id=? AND json_extract(result, '$.execution_id')=?",
@@ -427,7 +434,11 @@ class Engine:
                     (
                         "artifact_id",
                         output_path,
-                        "image/png" if output_path.suffix == ".png" else "application/vnd.vtk.vtp",
+                        "image/png"
+                        if output_path.suffix == ".png"
+                        else "model/gltf-binary"
+                        if output_path.suffix == ".glb"
+                        else "application/vnd.vtk.vtp",
                     )
                 ]
                 if definition.effect == "derive"

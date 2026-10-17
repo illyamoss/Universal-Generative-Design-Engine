@@ -58,7 +58,7 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     @mcp.tool()
     def engine_inspect(request: InspectRequest) -> dict[str, Any]:
-        """Measure clearance or derive a section/snapshot for a pinned revision."""
+        """Measure geometry or derive revision-pinned inspection and analysis evidence."""
         try:
             return engine.inspect(request)
         except EngineError as exc:

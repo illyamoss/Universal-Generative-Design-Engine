@@ -1,4 +1,4 @@
-"""PyVista/VTK section and offscreen image worker, using canonical mm triangles."""
+"""PyVista/VTK inspection worker for sections, images and colored result surfaces."""
 
 import json
 import sys
@@ -22,13 +22,15 @@ def main() -> None:
         if triangles > 2_000_000 or not np.isfinite(mesh.points).all():
             raise ValueError("Inspection scene exceeds triangle budget or has invalid coordinates")
         meshes.append((item["object_id"], mesh))
-    if request["name"] == "inspection.result_snapshot":
+    if request["name"] in {
+        "inspection.result_snapshot",
+        "inspection.result_overlay",
+    }:
         grid = pv.read(request["result_path"])
         if grid.n_cells > 100000 or grid.n_points > 250000 or not np.isfinite(grid.points).all():
             raise ValueError("Analysis field exceeds its qualified mesh budget")
-        grid.points = (
-            grid.points * 1000
-        )  # Coordinates only; solver-returned field values retain SI units.
+        if request["name"] == "inspection.result_snapshot":
+            grid.points = grid.points * 1000  # Existing snapshot camera coordinates are mm.
         values = np.asarray(grid.point_data[arguments["field"]])
         if not np.isfinite(values).all():
             raise ValueError("Analysis field contains invalid values")
@@ -57,6 +59,61 @@ def main() -> None:
         combined = pv.merge(sections, merge_points=False)
         combined.save(request["output_path"])
         metadata.update({"objects": measurements, "empty": combined.n_cells == 0, "plane": plane})
+    elif request["name"] == "inspection.result_overlay":
+        grid = meshes[0][1]
+        field_name = arguments["field"]
+        component = arguments["component"]
+        raw = np.asarray(grid.point_data[field_name])
+        values = raw[:, component] if raw.ndim == 2 else raw
+        if values.ndim != 1 or not np.isfinite(values).all():
+            raise ValueError("Requested result component is invalid")
+        surface = grid.extract_surface().triangulate()
+        if surface.n_cells == 0 or surface.n_points == 0:
+            raise ValueError("Analysis result has no visible boundary surface")
+        surface_values = np.asarray(surface.point_data[field_name])
+        surface_values = (
+            surface_values[:, component] if surface_values.ndim == 2 else surface_values
+        )
+        low, high = float(surface_values.min()), float(surface_values.max())
+        lookup = vtk.vtkLookupTable()
+        lookup.SetNumberOfTableValues(256)
+        lookup.SetHueRange(0.667, 0.0)
+        lookup.SetSaturationRange(0.85, 0.9)
+        lookup.SetValueRange(0.95, 0.95)
+        lookup.SetTableRange(low, high if high > low else low + max(abs(low) * 0.01, 1e-12))
+        lookup.Build()
+        from vtk.util import numpy_support  # type: ignore[import-untyped]  # VTK ships no typing marker.
+
+        scalars = numpy_support.numpy_to_vtk(np.ascontiguousarray(surface_values), deep=True)
+        mapped = lookup.MapScalars(scalars, vtk.VTK_COLOR_MODE_MAP_SCALARS, 0)
+        colors = numpy_support.vtk_to_numpy(mapped)
+        import trimesh
+
+        mesh = trimesh.Trimesh(
+            vertices=np.asarray(surface.points),
+            faces=np.asarray(surface.faces.reshape(-1, 4)[:, 1:]),
+            vertex_colors=colors,
+            process=False,
+        )
+        exported = mesh.export(file_type="glb")
+        if not isinstance(exported, bytes):
+            raise RuntimeError("Trimesh did not produce a binary field overlay")
+        Path(request["output_path"]).write_bytes(exported)
+        component_name = request.get("component_name", str(component))
+        metadata.update(
+            {
+                "analysis_execution_id": arguments["analysis_execution_id"],
+                "field": field_name,
+                "component": component,
+                "component_name": component_name,
+                "field_unit": request["field_unit"],
+                "visible_field_range": [low, high],
+                "display_range": list(lookup.GetTableRange()),
+                "coordinate_unit": "m",
+                "surface_points": int(surface.n_points),
+                "surface_triangles": int(surface.n_cells),
+            }
+        )
     else:
         plotter = pv.Plotter(off_screen=True, window_size=[arguments["width"], arguments["height"]])
         try:
