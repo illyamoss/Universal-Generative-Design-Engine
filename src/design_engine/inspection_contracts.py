@@ -74,7 +74,18 @@ class SnapshotArguments(InspectionScene):
 
 class ResultSnapshotArguments(SnapshotArguments):
     analysis_execution_id: str
-    field: Literal["DISP", "STRESS", "TOSTRAIN", "FORC", "NDTEMP", "FLUX", "RFL", "ERROR"]
+    field: Literal[
+        "DISP",
+        "STRESS",
+        "TOSTRAIN",
+        "FORC",
+        "NDTEMP",
+        "FLUX",
+        "RFL",
+        "ERROR",
+        "Pressure",
+        "Velocity",
+    ]
     component: int = Field(default=0, ge=0, le=5)
 
     @model_validator(mode="after")
@@ -88,7 +99,18 @@ class ResultOverlayArguments(StrictModel):
     object_ids: list[str] = Field(min_length=1, max_length=1)
     unit: Literal["mm"]
     analysis_execution_id: str = Field(min_length=1, max_length=200)
-    field: Literal["DISP", "STRESS", "TOSTRAIN", "FORC", "NDTEMP", "FLUX", "RFL", "ERROR"]
+    field: Literal[
+        "DISP",
+        "STRESS",
+        "TOSTRAIN",
+        "FORC",
+        "NDTEMP",
+        "FLUX",
+        "RFL",
+        "ERROR",
+        "Pressure",
+        "Velocity",
+    ]
     component: int = Field(default=0, ge=0, le=5)
 
 

@@ -1,15 +1,17 @@
 # Qualified analysis worker
 
 The application stays in the repository `.venv`. This isolated Linux/amd64 worker uses
-Gmsh 4.15.2, CalculiX 2.21, meshio 5.3.5 and NumPy 2.2.6 under Python 3.12. The pinned
+Gmsh 4.15.2, CalculiX 2.21, SU2 8.5.0, meshio 5.3.5 and NumPy 2.2.6 under Python 3.12. The pinned
 Gmsh SDK has no Linux arm64 wheel; Apple Silicon runs this image through Docker's amd64
 support. The supplemental Linux OpenCASCADE lock supports the required CI pipeline;
 its platform run is checked by CI rather than assumed from the macOS qualification.
-Qualification applies to these versions and the bounded cases in spec 28.
+Qualification applies to these versions and the bounded cases in spec 28. Internal flow
+currently covers a single straight axis-aligned fluid volume with a prescribed uniform
+inlet, pressure outlet and no-slip walls. Other CFD models remain unsupported.
 
 ```sh
 uv pip install --python .venv/bin/python -r requirements-engineering.lock
-docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21 worker-envs/analysis
+docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0 worker-envs/analysis
 UGDE_REQUIRE_OCC=1 UGDE_REQUIRE_ANALYSIS=1 .venv/bin/pytest -q tests/test_analysis.py
 ```
 
@@ -36,7 +38,8 @@ a bounded synchronous convenience. Three attempts, late acknowledgments and atte
 leases prevent duplicate/stale publication. Cancellation polls at 250 ms; container cleanup
 and publication guards enforce it. These jobs currently cover analysis only.
 
-Gmsh and CalculiX are GPL programs in this separate worker; retain their distribution
-notices when shipping images. meshio and NumPy carry their upstream MIT/BSD notices.
+Gmsh, CalculiX and SU2 remain separate native programs in this worker; retain their
+upstream distribution notices when shipping images. meshio and NumPy carry their upstream
+MIT/BSD notices.
 Celery/Kombu and the Redis client have their upstream BSD/MIT licenses; the pinned Redis
 7.2 server retains its BSD license. Additional physics models need new qualification.

@@ -75,7 +75,7 @@ export class InspectionControls {
       <button type="button" aria-label="Fit design">Fit design</button>
       <fieldset id="result-controls"><legend>Analysis field</legend>
         <input aria-label="Analysis execution ID" placeholder="Execution ID" />
-        <select aria-label="Analysis field"><option>DISP</option><option>STRESS</option><option>TOSTRAIN</option><option>FORC</option><option>NDTEMP</option><option>FLUX</option><option>RFL</option><option>ERROR</option></select>
+        <select aria-label="Analysis field"><option>DISP</option><option>STRESS</option><option>TOSTRAIN</option><option>FORC</option><option>NDTEMP</option><option>FLUX</option><option>RFL</option><option>ERROR</option><option>Pressure</option><option>Velocity</option></select>
         <input type="number" aria-label="Field component" value="0" min="0" max="5" step="1" />
         <button type="button" aria-label="Show analysis field">Show field</button>
         <button type="button" aria-label="Clear analysis field">Clear field</button>

@@ -1,7 +1,8 @@
 # 28 — Solver meshes and linear engineering analysis
 
 Implementation contract v1. Extend the existing operation registry and immutable evidence
-publication with `mesh.generate`, `analysis.structural` and `analysis.thermal`.
+publication with `mesh.generate`, `analysis.structural`, `analysis.thermal` and
+`analysis.fluid_internal`.
 
 ## Qualified boundary
 
@@ -28,6 +29,22 @@ conductivity W/(m K), prescribed temperature K and optional total nodal heat W. 
 surfaces are naturally unloaded/insulated. Contacts, dynamics, nonlinear/anisotropic
 materials, radiation/convection and coupled thermomechanics are not qualified here.
 
+Internal fluid analysis treats one CAD solid as the fluid volume, not as a solid obstacle.
+Gmsh generates linear tetrahedra and exact axis-aligned inlet/outlet face groups. The named
+planes share an axis and have distinct coordinates; inlet velocity is normal to that axis
+and points toward the outlet. Every remaining external face is a no-slip wall. SU2 solves
+steady, incompressible, laminar Navier–Stokes flow with constant density and dynamic
+viscosity, a prescribed uniform inlet velocity and pressure outlet. Outlet pressure is
+gauge pressure. Inputs use kg/m³, Pa·s, m/s and Pa; geometry is converted from mm to m.
+Pressure and velocity are retained as point fields in the result artifact and can be
+inspected through the existing snapshot and field-overlay operations.
+
+The verified envelope is a single straight axis-aligned internal passage. Branching,
+curved, rotating or moving passages; turbulence, compressibility, multiphase flow, thermal
+coupling, porous media and transient analysis are unsupported. A completed solve that
+misses the configured pressure-residual threshold is reported as not converged. One run
+does not establish mesh adequacy or validate a production design.
+
 ## Evidence and limits
 
 Pin Gmsh, CalculiX, Python/native dependencies and the worker image/build manifest. Run
@@ -51,6 +68,9 @@ misleading output. Solver failure retains diagnostics without publishing partial
   a steady heated bar reproduces linear temperatures and Fourier heat flux. Repeat with
   finer meshes; compare against independent analytic expectations.
 - Check a bending fixture under refinement before claiming bending accuracy.
+- A straight square duct reproduces the fully developed laminar pressure-drop reference
+  within 40%; verify the named inlet/outlet/wall markers, finite SI pressure/velocity fields
+  and pressure-residual convergence from the real SU2 worker.
 - Invalid/ambiguous boundaries, missing constraints, conflicting shared-node conditions,
   unsupported geometry and solver failures preserve the design and permit safe retries.
 - Public HTTP/MCP handlers delegate to the same registry/service and artifacts remain
@@ -58,7 +78,9 @@ misleading output. Solver failure retains diagnostics without publishing partial
 
 References: [Gmsh API](https://gmsh.info/doc/texinfo/gmsh.html),
 [CalculiX 2.21 manual](https://www.dhondt.de/ccx_2.21.pdf),
-[meshio](https://github.com/nschloe/meshio). Gmsh and CalculiX are GPL native programs;
+[meshio](https://github.com/nschloe/meshio), [SU2 execution](https://su2code.github.io/docs_v7/Execution/),
+and [SU2 incompressible boundary conditions](https://su2code.github.io/docs_v7/Markers-and-BC/).
+Gmsh and CalculiX are GPL native programs;
 meshio is MIT licensed. Keep their isolated worker and redistribution/license notices
 explicit; do not embed a replacement numerical implementation in the application.
 

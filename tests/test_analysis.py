@@ -1,4 +1,4 @@
-"""Real Gmsh/CalculiX qualification against independent engineering expectations."""
+"""Real-library analysis qualification against independent engineering expectations."""
 
 import hashlib
 import json
@@ -35,11 +35,14 @@ def qualified_analysis():
                 "none",
                 "--entrypoint",
                 "/usr/bin/timeout",
-                os.environ.get("UGDE_ANALYSIS_IMAGE", "ugde-analysis:gmsh4.15.2-ccx2.21"),
+                os.environ.get(
+                    "UGDE_ANALYSIS_IMAGE",
+                    "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0",
+                ),
                 "10",
                 "/opt/analysis/bin/python",
                 "-c",
-                "import gmsh, meshio, numpy; assert (gmsh.__version__,meshio.__version__,numpy.__version__)==('4.15.2','5.3.5','2.2.6'); print('qualified-analysis-runtime')",
+                "import gmsh, meshio, numpy; from pathlib import Path; assert (gmsh.__version__,meshio.__version__,numpy.__version__)==('4.15.2','5.3.5','2.2.6'); assert Path('/opt/su2/version.txt').read_text().splitlines()==['SU2 8.5.0','Source commit: 12eb826f049ef7f67df974dfcb44cf36ee07c0f8']; print('qualified-analysis-runtime')",
             ],
             capture_output=True,
             timeout=20,
@@ -51,7 +54,7 @@ def qualified_analysis():
     if not available:
         if os.environ.get("UGDE_REQUIRE_ANALYSIS") == "1":
             pytest.fail("Required isolated analysis image is not available")
-        pytest.skip("Build the qualified Gmsh/CalculiX image to run native analysis tests")
+        pytest.skip("Build the qualified Gmsh/CalculiX/SU2 image to run native analysis tests")
 
 
 def arguments(identity, size=5):
@@ -83,6 +86,24 @@ def thermal(identity, size=5):
         **arguments(identity, size),
         "conductivity_w_mk": 20,
         "temperatures": [{"region": "left", "value_k": 300}, {"region": "right", "value_k": 400}],
+    }
+
+
+def internal_fluid(identity, size=2.5):
+    return {
+        "object_id": identity,
+        "size_mm": size,
+        "unit": "mm",
+        "minimum_quality": 0.01,
+        "regions": [
+            {"name": "inlet", "axis": "x", "coordinate_mm": 0},
+            {"name": "outlet", "axis": "x", "coordinate_mm": 100},
+        ],
+        "density_kg_m3": 1,
+        "dynamic_viscosity_pa_s": 0.0025,
+        "inlet_velocity_m_s": [1, 0, 0],
+        "outlet_pressure_pa": 0,
+        "maximum_iterations": 1000,
     }
 
 
@@ -242,6 +263,96 @@ def test_contracts_reject_unqualified_supports_and_units():
     args["unit"] = "m"
     with pytest.raises(ValidationError):
         StructuralArguments.model_validate(args)
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_internal_duct_flow_matches_square_duct_pressure_drop(tmp_path):
+    import pyvista as pv
+
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    identity = made["outputs"]["duct"]["object_id"]
+    result = engine.analyze(
+        request(
+            workspace,
+            made["result_revision"],
+            "analysis.fluid_internal",
+            internal_fluid(identity),
+        )
+    )
+    assert result["status"] == "succeeded", result
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    assert evidence["backend"] == "gmsh/su2"
+    assert evidence["solver_completion"] == "completed"
+    assert evidence["convergence"] == "converged"
+    assert evidence["mesh"]["element_type"] == "tetra4"
+    assert {"inlet", "outlet", "wall"} <= evidence["mesh"]["regions"].keys()
+    assert evidence["fields"]["Pressure"]["unit"] == "Pa"
+    assert evidence["fields"]["Velocity"]["unit"] == "m/s"
+    assert engine.artifact_media_type(workspace, output["input_artifact_id"]) == "text/plain"
+    configuration = engine.artifact(workspace, output["input_artifact_id"]).read_text()
+    assert "SOLVER= INC_NAVIER_STOKES" in configuration
+    assert "MARKER_INLET= ( inlet" in configuration
+
+    grid = pv.read(engine.artifact(workspace, output["result_artifact_id"]))
+    assert {"Pressure", "Velocity"} <= set(grid.point_data.keys())
+    assert np.isfinite(grid.point_data["Pressure"]).all()
+    assert np.isfinite(grid.point_data["Velocity"]).all()
+    inlet = np.isclose(grid.points[:, 0], 0, atol=1e-10, rtol=0)
+    outlet = np.isclose(grid.points[:, 0], 0.1, atol=1e-10, rtol=0)
+    inlet_core = (
+        inlet
+        & (grid.points[:, 1] > 1e-10)
+        & (grid.points[:, 1] < 0.01 - 1e-10)
+        & (grid.points[:, 2] > 1e-10)
+        & (grid.points[:, 2] < 0.01 - 1e-10)
+    )
+    pressure_drop = float(
+        grid.point_data["Pressure"][inlet].mean() - grid.point_data["Pressure"][outlet].mean()
+    )
+    # Fully developed laminar square-duct reference: f_D Re = 56.91.
+    expected_drop = 56.91 * 0.0025 * 1.0 * 0.1 / (2 * 0.01**2)
+    assert pressure_drop == pytest.approx(expected_drop, rel=0.4)
+    assert inlet_core.any()
+    inlet_speed = float(grid.point_data["Velocity"][inlet_core, 0].mean())
+    assert inlet_speed == pytest.approx(1, rel=0.35)
+    assert np.all(grid.point_data["Velocity"][inlet_core, 0] > 0)
+
+    from design_engine.inspection_contracts import InspectRequest
+
+    snapshot = engine.inspect(
+        InspectRequest.model_validate(
+            {
+                "workspace_id": workspace,
+                "source_revision": made["result_revision"],
+                "idempotency_key": "fluid-pressure-snapshot",
+                "operation": {
+                    "id": "pressure-image",
+                    "name": "inspection.result_snapshot",
+                    "arguments": {
+                        "object_ids": [identity],
+                        "unit": "mm",
+                        "analysis_execution_id": result["execution_id"],
+                        "field": "Pressure",
+                        "component": 0,
+                        "position": [160, 90, 90],
+                        "focal_point": [50, 5, 5],
+                        "parallel_scale": 60,
+                        "width": 400,
+                        "height": 240,
+                    },
+                },
+            }
+        )
+    )
+    assert snapshot["status"] == "succeeded", snapshot
+    image_output = snapshot["outputs"]["pressure-image"]
+    assert image_output["measurements"]["field_unit"] == "Pa"
+    assert image_output["measurements"]["analysis_execution_id"] == result["execution_id"]
+    assert (
+        engine.artifact(workspace, image_output["artifact_id"]).read_bytes().startswith(b"\x89PNG")
+    )
 
 
 @pytest.mark.usefixtures("native_python", "qualified_analysis")

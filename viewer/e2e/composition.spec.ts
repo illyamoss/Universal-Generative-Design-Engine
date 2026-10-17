@@ -138,6 +138,12 @@ test("loads a revision-pinned analysis surface and can clear it", async ({ page,
   });
   await page.goto(`/#${scene.workspaceId}`);
   await expect(page.locator("#status")).toContainText(scene.revisionId);
+  const fields = await page
+    .getByLabel("Analysis field", { exact: true })
+    .locator("option")
+    .allTextContents();
+  expect(fields).toContain("Pressure");
+  expect(fields).toContain("Velocity");
   const objectId = scene.objectIds[0];
   if (!objectId) throw new Error("Expected one selected object");
   await page.getByLabel("Selected object", { exact: true }).selectOption(objectId);

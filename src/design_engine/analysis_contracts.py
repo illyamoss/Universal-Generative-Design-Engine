@@ -97,9 +97,38 @@ class ThermalArguments(MeshArguments):
         return self
 
 
+class FluidArguments(MeshArguments):
+    regions: list[BoundaryRegion] = Field(min_length=2, max_length=2)
+    density_kg_m3: Positive
+    dynamic_viscosity_pa_s: Positive
+    # The operation uses SI dimensionalization so low-speed, viscous cases remain well-scaled.
+    inlet_velocity_m_s: tuple[Finite, Finite, Finite]
+    outlet_pressure_pa: Finite = 0  # SU2 incompressible outlet pressure is gauge pressure.
+    maximum_iterations: int = Field(default=1000, ge=20, le=10000)
+
+    @model_validator(mode="after")
+    def inlet_outlet_regions(self) -> Self:
+        regions = {region.name: region for region in self.regions}
+        if set(regions) != {"inlet", "outlet"}:
+            raise ValueError("Fluid boundaries must be named exactly inlet and outlet")
+        if all(component == 0 for component in self.inlet_velocity_m_s):
+            raise ValueError("Inlet velocity must have nonzero magnitude")
+        inlet, outlet = regions["inlet"], regions["outlet"]
+        if inlet.axis != outlet.axis or inlet.coordinate_mm == outlet.coordinate_mm:
+            raise ValueError("Inlet and outlet must select distinct planes on the same axis")
+        axis = "xyz".index(inlet.axis)
+        if any(value != 0 for index, value in enumerate(self.inlet_velocity_m_s) if index != axis):
+            raise ValueError("Qualified internal flow requires velocity normal to the inlet plane")
+        if self.inlet_velocity_m_s[axis] * (outlet.coordinate_mm - inlet.coordinate_mm) <= 0:
+            raise ValueError("Inlet velocity must point from the inlet plane toward the outlet")
+        return self
+
+
 class AnalysisOperation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
-    name: Literal["mesh.generate", "analysis.structural", "analysis.thermal"]
+    name: Literal[
+        "mesh.generate", "analysis.structural", "analysis.thermal", "analysis.fluid_internal"
+    ]
     version: Literal[1] = 1
     arguments: dict[str, object]
 

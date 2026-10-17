@@ -12,7 +12,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_IMAGE = "ugde-analysis:gmsh4.15.2-ccx2.21"
+DEFAULT_IMAGE = "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0"
 
 
 class AnalysisFailure(Exception):

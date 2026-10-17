@@ -335,7 +335,7 @@ class Engine:
                             "object_id": selected_ids[0],
                             "source_artifact_id": artifact_id,
                             "analysis_execution_id": analysis["execution_id"],
-                            "representation": "solver_tetra10_fields",
+                            "representation": "solver_mesh_fields",
                             "coordinate_conversion": "SI m to engine mm; field values retain recorded SI units",
                         }
                     ]
@@ -711,7 +711,15 @@ class Engine:
                     (path.name, path, "diagnostic")
                     for path in temporary.iterdir()
                     if path.name
-                    in {"failure.json", "solver.log", "worker.log", "analysis.sta", "request.json"}
+                    in {
+                        "failure.json",
+                        "solver.log",
+                        "worker.log",
+                        "analysis.sta",
+                        "analysis.cfg",
+                        "history.csv",
+                        "request.json",
+                    }
                     and path.is_file()
                 ]
                 manifest: dict[str, Any] = {
@@ -738,11 +746,15 @@ class Engine:
                 "report_artifact_id": ("report.json", "application/json"),
             }
             if operation.name != "mesh.generate":
+                is_fluid = operation.name == "analysis.fluid_internal"
                 selected.update(
                     {
                         "result_artifact_id": ("results.vtu", "application/vnd.vtk.vtu"),
                         "log_artifact_id": ("solver.log", "text/plain"),
-                        "input_artifact_id": ("analysis.inp", "text/plain"),
+                        "input_artifact_id": (
+                            "analysis.cfg" if is_fluid else "analysis.inp",
+                            "text/plain",
+                        ),
                     }
                 )
             if any(not (temporary / filename).is_file() for filename, _ in selected.values()):

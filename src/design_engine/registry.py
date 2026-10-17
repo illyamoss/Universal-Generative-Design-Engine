@@ -6,7 +6,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from design_engine.analysis_contracts import MeshArguments, StructuralArguments, ThermalArguments
+from design_engine.analysis_contracts import (
+    FluidArguments,
+    MeshArguments,
+    StructuralArguments,
+    ThermalArguments,
+)
 from design_engine.assembly_contracts import ConfigureAssemblyArguments, DefineAssemblyArguments
 from design_engine.cad_contracts import (
     CadChamferArguments,
@@ -119,7 +124,7 @@ class OperationDefinition:
                 "single CAD solid; tetra10; isotropic static elasticity with a fully prescribed boundary face or steady conduction"
             )
             qualification["runtime"] = {
-                "image": "ugde-analysis:gmsh4.15.2-ccx2.21",
+                "image": "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0",
                 "platform": "linux/amd64",
                 "gmsh": "4.15.2",
                 "calculix": "2.21",
@@ -130,6 +135,30 @@ class OperationDefinition:
                 "memory_mib": 2048,
             }
             qualification["execution_modes"] = ["bounded_synchronous", "celery_redis_job"]
+        if self.backend == "gmsh/su2":
+            qualification.update(
+                status="verified",
+                qualified_scope="single straight axis-aligned fluid volume; steady incompressible laminar flow with uniform inlet, pressure outlet and no-slip walls",
+                verification={
+                    "reference_case": "100 x 10 x 10 mm square duct",
+                    "reference": "fully developed square-duct Darcy friction factor f_D Re = 56.91",
+                    "pressure_drop_relative_tolerance": 0.4,
+                    "convergence_threshold_log10_pressure_residual": -8,
+                    "native_test": "tests/test_analysis.py::test_internal_duct_flow_matches_square_duct_pressure_drop",
+                },
+                runtime={
+                    "image": "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0",
+                    "platform": "linux/amd64",
+                    "gmsh": "4.15.2",
+                    "su2": "8.5.0",
+                    "availability": "checked at execution",
+                    "maximum_elements": 100000,
+                    "maximum_nodes": 250000,
+                    "native_timeout_seconds": 180,
+                    "memory_mib": 2048,
+                },
+                execution_modes=["bounded_synchronous", "celery_redis_job"],
+            )
         return {
             "version": self.version,
             "effect": self.effect,
@@ -207,6 +236,14 @@ OPERATIONS = {
         1,
         ThermalArguments,
         backend="calculix",
+        representation="analysis_evidence",
+        effect="derive",
+    ),
+    ("analysis.fluid_internal", 1): OperationDefinition(
+        "analysis.fluid_internal",
+        1,
+        FluidArguments,
+        backend="gmsh/su2",
         representation="analysis_evidence",
         effect="derive",
     ),
