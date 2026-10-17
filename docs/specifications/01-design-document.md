@@ -33,7 +33,7 @@ Appearance materials and physical materials are distinct resource types. Open en
 
 ## Artifacts and evidence
 
-An artifact record contains opaque ID, workspace, media type, role, byte size, checksum, producer/backend version and provenance. Roles include native asset, preview, reference input, export, render and analysis result. Generated records identify their source revision/job. Imported records identify their source and available licensing/provenance information. Asset dependencies (textures, linked files, etc.) use managed artifact references; packaging must resolve them before declaring an export complete.
+An artifact record contains opaque ID, workspace, media type, role, byte size, checksum, producer/backend version and provenance. Roles include native asset, preview, reference input, export, render and analysis result. Generated records identify their source revision/job. Imported records identify their source and available licensing/provenance information. Engineering dependencies (linked CAD sources, reference inputs and analysis data) use managed artifact references; packaging must resolve them before declaring an export complete.
 
 No arbitrary server paths appear in public contracts. Checksums verify integrity; deduplication is optional. Native assets created during a mutation are attached to its committed revision. Render/measurement/analysis evidence is attached by source revision in separate immutable records, so completing a job does not rewrite an accepted document.
 

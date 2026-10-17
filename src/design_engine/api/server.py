@@ -14,6 +14,7 @@ from mcp.types import CallToolResult, TextContent
 
 from design_engine.application import Engine, EngineError
 from design_engine.contracts import CompareRevisionsRequest, CreateWorkspaceRequest, ExecuteRequest
+from design_engine.delivery_contracts import DeliveryRequest
 from design_engine.inspection_contracts import InspectRequest
 from design_engine.registry import OPERATIONS
 
@@ -58,6 +59,34 @@ def build_app(data_root: Path | None = None) -> FastAPI:
             return engine.inspect(request)
         except EngineError as exc:
             return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_deliver(request: DeliveryRequest) -> dict[str, Any]:
+        """Check a manufacturing profile or export a revision-pinned engineering package."""
+        try:
+            return engine.deliver(request)
+        except EngineError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_validate_manufacturing(request: DeliveryRequest) -> dict[str, Any]:
+        """Run manufacturing.check through the shared delivery service."""
+        if request.operation.name != "manufacturing.check":
+            return {
+                "status": "failed",
+                "error": {"code": "invalid_input", "message": "Expected manufacturing.check"},
+            }
+        return engine_deliver(request)
+
+    @mcp.tool()
+    def engine_export_geometry(request: DeliveryRequest) -> dict[str, Any]:
+        """Run artifact.export through the shared delivery service."""
+        if request.operation.name != "artifact.export":
+            return {
+                "status": "failed",
+                "error": {"code": "invalid_input", "message": "Expected artifact.export"},
+            }
+        return engine_deliver(request)
 
     @mcp.tool()
     def engine_snapshot(request: InspectRequest) -> CallToolResult:
@@ -293,6 +322,16 @@ def build_app(data_root: Path | None = None) -> FastAPI:
     def inspect(request: InspectRequest) -> dict[str, Any]:
         try:
             return engine.inspect(request)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=409 if exc.code.endswith("conflict") else 400,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+
+    @app.post("/api/deliver")
+    def deliver(request: DeliveryRequest) -> dict[str, Any]:
+        try:
+            return engine.deliver(request)
         except EngineError as exc:
             raise HTTPException(
                 status_code=409 if exc.code.endswith("conflict") else 400,

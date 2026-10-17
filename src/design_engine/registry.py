@@ -46,6 +46,7 @@ from design_engine.contracts import (
     SetWidthArguments,
     SphereArguments,
 )
+from design_engine.delivery_contracts import ExportArguments, ManufacturingArguments
 from design_engine.import_contracts import CadImportArguments
 from design_engine.inspection_contracts import (
     AssemblyInterferenceArguments,
@@ -95,6 +96,21 @@ class OperationDefinition:
                         status="unverified",
                         reason="Installed render versions differ from the qualified lock",
                     )
+        if self.name == "artifact.export":
+            try:
+                installed_delivery = {name: version(name) for name in ("lxml", "networkx")}
+            except PackageNotFoundError:
+                qualification = {
+                    "status": "unverified",
+                    "reason": "Install requirements-engineering.lock for qualified 3MF export",
+                }
+            else:
+                qualification["writer_dependencies"] = installed_delivery
+                if installed_delivery != {"lxml": "6.1.3", "networkx": "3.7"}:
+                    qualification.update(
+                        status="unverified",
+                        reason="Delivery writer dependencies differ from the qualified lock",
+                    )
         return {
             "version": self.version,
             "effect": self.effect,
@@ -135,6 +151,22 @@ CAD_CREATIONS = {"geometry.cad_cone", "geometry.cad_torus", "geometry.cad_sweep"
 
 
 OPERATIONS = {
+    ("manufacturing.check", 1): OperationDefinition(
+        "manufacturing.check",
+        1,
+        ManufacturingArguments,
+        backend="trimesh",
+        representation="manufacturing_evidence",
+        effect="derive",
+    ),
+    ("artifact.export", 1): OperationDefinition(
+        "artifact.export",
+        1,
+        ExportArguments,
+        backend="trimesh/opencascade",
+        representation="delivery_evidence",
+        effect="derive",
+    ),
     ("inspection.assembly_interference", 1): OperationDefinition(
         "inspection.assembly_interference",
         1,

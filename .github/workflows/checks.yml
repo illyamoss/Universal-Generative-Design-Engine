@@ -15,7 +15,7 @@ jobs:
       - name: Install in isolated environment
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-render.lock
+          .venv/bin/python -m pip install -r requirements-engineering.lock
           .venv/bin/python -m pip install --no-deps -e .
       - name: Format and lint
         run: |
@@ -49,13 +49,13 @@ jobs:
       - name: Install application environment
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-render.lock
+          .venv/bin/python -m pip install -r requirements-engineering.lock
           .venv/bin/python -m pip install --no-deps -e .
       - name: Required real OpenCASCADE application integration
         env:
           UGDE_OCC_PYTHON: .data/native-workers/opencascade/bin/python
           UGDE_REQUIRE_OCC: '1'
-        run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py tests/test_composition.py tests/test_cad_boolean.py tests/test_cad_rotation.py tests/test_parameters.py tests/test_alternatives.py tests/test_batches.py tests/test_cad_revolve.py tests/test_cad_loft.py tests/test_advanced_cad.py tests/test_cad_import.py tests/test_prescribed_assemblies.py
+        run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py tests/test_composition.py tests/test_cad_boolean.py tests/test_cad_rotation.py tests/test_parameters.py tests/test_alternatives.py tests/test_batches.py tests/test_cad_revolve.py tests/test_cad_loft.py tests/test_advanced_cad.py tests/test_cad_import.py tests/test_prescribed_assemblies.py tests/test_delivery.py
 
       - name: Native CAD inspection and triangle sections
         env:
@@ -96,14 +96,14 @@ jobs:
       - name: Install application environment
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-render.lock
+          .venv/bin/python -m pip install -r requirements-engineering.lock
           .venv/bin/python -m pip install --no-deps -e .
       - name: Required real OpenVDB and Manifold field integration
         env:
           UGDE_OPENVDB_PYTHON: .data/native-workers/openvdb/bin/python
           UGDE_REQUIRE_OPENVDB: '1'
           UGDE_REQUIRE_OCC: '1'
-        run: .venv/bin/pytest -q tests/test_mesh_fields.py tests/test_mesh_completion.py
+        run: .venv/bin/pytest -q tests/test_mesh_fields.py tests/test_mesh_completion.py tests/test_delivery.py
       - name: Native field section qualification
         env:
           UGDE_REQUIRE_OPENVDB: '1'

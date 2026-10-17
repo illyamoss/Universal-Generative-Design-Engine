@@ -15,6 +15,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from design_engine.adapters import assembly as assembly_adapter
+from design_engine.adapters import delivery as delivery_adapter
 from design_engine.adapters import inspection as inspection_adapter
 from design_engine.adapters import openvdb as openvdb_adapter
 from design_engine.adapters.manifold import (
@@ -60,6 +61,8 @@ from design_engine.contracts import (
     SetWidthArguments,
     SphereArguments,
 )
+from design_engine.delivery_contracts import DeliveryRequest
+from design_engine.delivery_package import build_package, referenced_artifacts
 from design_engine.import_contracts import CadImportArguments
 from design_engine.inspection_contracts import InspectRequest
 from design_engine.mesh_field_contracts import (
@@ -259,8 +262,8 @@ class Engine:
             raise EngineError("not_found", "Inspection objects must exist in the pinned revision")
         with tempfile.TemporaryDirectory(prefix="ugde-inspection-") as directory:
             temporary = Path(directory)
-            sources = []
-            conversions = []
+            sources: list[dict[str, Any]] = []
+            conversions: list[dict[str, Any]] = []
             output_path = temporary / (
                 "snapshot.png" if operation.name.endswith("snapshot") else "section.vtp"
             )
@@ -327,55 +330,9 @@ class Engine:
                         for identity in selected_ids
                     ]
                 else:
-                    for index, identity in enumerate(selected_ids):
-                        obj = by_id[identity]
-                        representation = obj["representation"]
-                        detail: dict[str, Any] = {
-                            "object_id": identity,
-                            "representation": representation,
-                        }
-                        if representation == "opencascade_brep":
-                            source_id = obj["native_artifact_id"]
-                            path = temporary / f"{index}.stl"
-                            create_solid(
-                                "cad_tessellate",
-                                {
-                                    "source_step_path": str(
-                                        self.artifact(request.workspace_id, source_id)
-                                    ),
-                                    "linear_deflection": arguments["linear_deflection"],
-                                    "angular_deflection": arguments["angular_deflection"],
-                                },
-                                temporary / f"{index}.step",
-                                path,
-                            )
-                            detail.update(
-                                {
-                                    "linear_deflection_mm": arguments["linear_deflection"],
-                                    "angular_deflection_rad": arguments["angular_deflection"],
-                                }
-                            )
-                        elif representation == "manifold_mesh":
-                            source_id = obj["mesh_artifact_id"]
-                            path = self.artifact(request.workspace_id, source_id)
-                        elif representation == "openvdb_level_set":
-                            source_id = obj["field_artifact_id"]
-                            path = temporary / f"{index}.obj"
-                            openvdb_adapter.run(
-                                "field_to_mesh",
-                                {"adaptivity": 0},
-                                vdb_path=temporary / f"{index}.vdb",
-                                mesh_path=path,
-                                source_vdb_path=self.artifact(request.workspace_id, source_id),
-                            )
-                            detail["voxel_size_mm"] = obj["measurements"]["voxel_size_mm"]
-                        else:
-                            raise EngineError(
-                                "unsupported_representation",
-                                "Object has no qualified inspection conversion",
-                            )
-                        sources.append({"object_id": identity, "path": str(path)})
-                        conversions.append({**detail, "source_artifact_id": source_id})
+                    sources, conversions = self._mesh_sources(
+                        request.workspace_id, by_id, selected_ids, arguments, temporary
+                    )
                     evidence = inspection_adapter.run(
                         operation.name,
                         {
@@ -401,40 +358,300 @@ class Engine:
                 "source_revision": request.source_revision,
                 "outputs": {operation.id: output},
             }
-            with self._connect() as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                prior = self._prior(connection, request.workspace_id, key, digest)
-                if prior is not None:
-                    return prior
-                if definition.effect == "derive":
-                    if not output_path.is_file():
-                        raise EngineError("backend_failure", "Inspection produced no artifact")
-                    data = output_path.read_bytes()
-                    artifact_id = self._id("art")
-                    extension = output_path.suffix
-                    relative = f"artifacts/{hashlib.sha256(data).hexdigest()}{extension}"
-                    destination = self.root / relative
-                    if not destination.exists():
-                        staged = self.root / "artifacts" / f".{uuid.uuid4().hex}.tmp"
-                        staged.write_bytes(data)
-                        os.replace(staged, destination)
-                    connection.execute(
-                        "INSERT INTO artifacts VALUES (?,?,?,?,?,?)",
-                        (
-                            artifact_id,
-                            request.workspace_id,
-                            request.source_revision,
-                            "image/png" if extension == ".png" else "application/vnd.vtk.vtp",
-                            relative,
-                            len(data),
-                        ),
+            artifacts = (
+                [
+                    (
+                        "artifact_id",
+                        output_path,
+                        "image/png" if output_path.suffix == ".png" else "application/vnd.vtk.vtp",
                     )
-                    output["artifact_id"] = artifact_id
-                connection.execute(
-                    "INSERT INTO executions VALUES (?,?,?,?)",
-                    (request.workspace_id, key, digest, json.dumps(result)),
+                ]
+                if definition.effect == "derive"
+                else []
+            )
+            return self._commit_evidence(
+                request.workspace_id,
+                request.source_revision,
+                key,
+                digest,
+                operation.id,
+                result,
+                artifacts,
+            )
+
+    def deliver(self, request: DeliveryRequest) -> dict[str, Any]:
+        """Check manufacturing policy or package geometry from an immutable revision."""
+        operation = request.operation
+        definition = OPERATIONS[(operation.name, operation.version)]
+        try:
+            arguments = definition.input_model.model_validate(operation.arguments).model_dump(
+                mode="json"
+            )
+        except ValidationError as exc:
+            raise EngineError("invalid_input", str(exc), operation.id) from exc
+        payload = request.model_dump(mode="json")
+        payload["operation"]["arguments"] = arguments
+        digest = self._fingerprint({"action": "delivery", **payload})
+        key = "delivery:" + request.idempotency_key
+        with self._connect() as connection:
+            prior = self._prior(connection, request.workspace_id, key, digest)
+            if prior is not None:
+                return prior
+        document = self.revision(request.workspace_id, request.source_revision)["document"]
+        by_id = {item["id"]: item for item in document["objects"]}
+        selected_ids = arguments["object_ids"]
+        if any(identity not in by_id for identity in selected_ids):
+            raise EngineError("not_found", "Delivery objects must exist in the pinned revision")
+        format = arguments.get("format")
+        if format == "step" and any(
+            by_id[identity]["representation"] != "opencascade_brep" for identity in selected_ids
+        ):
+            raise EngineError(
+                "unsupported_export",
+                "STEP requires authoritative CAD; mesh/field reconstruction is not qualified",
+            )
+        with tempfile.TemporaryDirectory(prefix="ugde-delivery-") as directory:
+            temporary = Path(directory)
+            output_path = temporary / ("geometry." + str(format))
+            sources: list[dict[str, Any]] = []
+            conversions: list[dict[str, Any]] = []
+            try:
+                if format in {"step", "hybrid"}:
+                    for identity in selected_ids:
+                        obj = by_id[identity]
+                        source_id = (
+                            obj.get("native_artifact_id")
+                            or obj.get("mesh_artifact_id")
+                            or obj.get("field_artifact_id")
+                        )
+                        if source_id is None:
+                            raise EngineError(
+                                "unsupported_representation", "Missing authoritative geometry"
+                            )
+                        sources.append(
+                            {
+                                "object_id": identity,
+                                "label": obj.get("label", identity),
+                                "path": str(self.artifact(request.workspace_id, source_id)),
+                            }
+                        )
+                        conversions.append(
+                            {
+                                "object_id": identity,
+                                "source_artifact_id": source_id,
+                                "representation": obj["representation"],
+                            }
+                        )
+                else:
+                    sources, conversions = self._mesh_sources(
+                        request.workspace_id, by_id, selected_ids, arguments, temporary
+                    )
+                evidence = (
+                    {
+                        "format": "hybrid",
+                        "unit": "mm",
+                        "up_axis": "Z",
+                        "backend": "native-artifact-package",
+                        "warnings": [
+                            "Separate authoritative representations; no fusion or reconstruction implied"
+                        ],
+                    }
+                    if format == "hybrid"
+                    else delivery_adapter.run(
+                        {
+                            "name": operation.name,
+                            "arguments": arguments,
+                            "sources": sources,
+                            "output_path": str(output_path),
+                        }
+                    )
                 )
-            return result
+                artifacts: list[tuple[str, Path, str]]
+                if operation.name == "manufacturing.check":
+                    output_path = temporary / "manufacturing.json"
+                    output_path.write_text(
+                        json.dumps(
+                            {
+                                "source_revision": request.source_revision,
+                                "sources": conversions,
+                                **evidence,
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    artifacts = [("artifact_id", output_path, "application/json")]
+                else:
+                    # Preserve all referenced context explicitly: rebuilding selected parts can depend on consumed tools and prior imports.
+                    dependencies = sorted(referenced_artifacts(document))
+                    authority_ids = {item["source_artifact_id"] for item in conversions}
+                    files = []
+                    for identity in dependencies:
+                        path = self.artifact(request.workspace_id, identity)
+                        files.append(
+                            (
+                                f"sources/{identity}{path.suffix}",
+                                path,
+                                "selected_authority"
+                                if identity in authority_ids
+                                else "revision_dependency_or_context",
+                            )
+                        )
+                    media_type = {
+                        "stl": "model/stl",
+                        "3mf": "model/3mf",
+                        "glb": "model/gltf-binary",
+                        "step": "model/step",
+                        "hybrid": "application/zip",
+                    }[str(format)]
+                    if format != "hybrid":
+                        files.append((output_path.name, output_path, "requested_output"))
+                    manifest = {
+                        "schema_version": 1,
+                        "workspace_id": request.workspace_id,
+                        "source_revision": request.source_revision,
+                        "object_ids": selected_ids,
+                        "sources": conversions,
+                        "dependency_artifact_ids": dependencies,
+                        "measurements": evidence,
+                        "arguments": arguments,
+                        "scope": "selected geometry plus all managed revision dependencies/context; not an automatic workspace restore",
+                    }
+                    manifest_path, package = build_package(temporary, manifest, document, files)
+                    artifacts = [
+                        ("artifact_id", package if format == "hybrid" else output_path, media_type),
+                        ("manifest_artifact_id", manifest_path, "application/json"),
+                        ("package_artifact_id", package, "application/zip"),
+                    ]
+            except (
+                OccBackendFailure,
+                OpenVDBBackendFailure,
+                delivery_adapter.DeliveryFailure,
+                OSError,
+                ValueError,
+            ) as exc:
+                raise EngineError("backend_failure", str(exc), operation.id) from exc
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "outputs": {
+                    operation.id: {
+                        "measurements": evidence,
+                        "arguments": arguments,
+                        "sources": conversions,
+                    }
+                },
+            }
+            return self._commit_evidence(
+                request.workspace_id,
+                request.source_revision,
+                key,
+                digest,
+                operation.id,
+                result,
+                artifacts,
+            )
+
+    def _mesh_sources(
+        self,
+        workspace_id: str,
+        by_id: dict[str, Any],
+        selected_ids: list[str],
+        arguments: dict[str, Any],
+        temporary: Path,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Prepare authoritative triangles once for inspection, manufacturing and export."""
+        sources: list[dict[str, Any]] = []
+        conversions: list[dict[str, Any]] = []
+        for index, identity in enumerate(selected_ids):
+            obj = by_id[identity]
+            representation = obj["representation"]
+            detail: dict[str, Any] = {
+                "object_id": identity,
+                "representation": representation,
+            }
+            if representation == "opencascade_brep":
+                source_id = obj["native_artifact_id"]
+                path = temporary / f"{index}.stl"
+                create_solid(
+                    "cad_tessellate",
+                    {
+                        "source_step_path": str(self.artifact(workspace_id, source_id)),
+                        "linear_deflection": arguments["linear_deflection"],
+                        "angular_deflection": arguments["angular_deflection"],
+                    },
+                    temporary / f"{index}.step",
+                    path,
+                )
+                detail.update(
+                    {
+                        "linear_deflection_mm": arguments["linear_deflection"],
+                        "angular_deflection_rad": arguments["angular_deflection"],
+                    }
+                )
+            elif representation == "manifold_mesh":
+                source_id = obj["mesh_artifact_id"]
+                path = self.artifact(workspace_id, source_id)
+            elif representation == "openvdb_level_set":
+                source_id = obj["field_artifact_id"]
+                path = temporary / f"{index}.obj"
+                openvdb_adapter.run(
+                    "field_to_mesh",
+                    {"adaptivity": 0},
+                    vdb_path=temporary / f"{index}.vdb",
+                    mesh_path=path,
+                    source_vdb_path=self.artifact(workspace_id, source_id),
+                )
+                detail["voxel_size_mm"] = obj["measurements"]["voxel_size_mm"]
+            else:
+                raise EngineError(
+                    "unsupported_representation",
+                    "Object has no qualified triangle conversion",
+                )
+            sources.append(
+                {"object_id": identity, "path": str(path), "representation": representation}
+            )
+            conversions.append({**detail, "source_artifact_id": source_id})
+        return sources, conversions
+
+    def _commit_evidence(
+        self,
+        workspace_id: str,
+        revision_id: str,
+        key: str,
+        digest: str,
+        operation_id: str,
+        result: dict[str, Any],
+        artifacts: list[tuple[str, Path, str]],
+    ) -> dict[str, Any]:
+        """Publish immutable evidence files/results together, without a design revision."""
+        if any(not path.is_file() or path.stat().st_size == 0 for _, path, _ in artifacts):
+            raise EngineError("backend_failure", "Derivation returned incomplete artifacts")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = self._prior(connection, workspace_id, key, digest)
+            if prior is not None:
+                return prior
+            for label, path, media_type in artifacts:
+                data = path.read_bytes()
+                artifact_id = self._id("art")
+                relative = f"artifacts/{hashlib.sha256(data).hexdigest()}{path.suffix}"
+                destination = self.root / relative
+                if not destination.exists():
+                    staged = self.root / "artifacts" / f".{uuid.uuid4().hex}.tmp"
+                    staged.write_bytes(data)
+                    os.replace(staged, destination)
+                connection.execute(
+                    "INSERT INTO artifacts VALUES (?,?,?,?,?,?)",
+                    (artifact_id, workspace_id, revision_id, media_type, relative, len(data)),
+                )
+                result["outputs"][operation_id][label] = artifact_id
+            connection.execute(
+                "INSERT INTO executions VALUES (?,?,?,?)",
+                (workspace_id, key, digest, json.dumps(result)),
+            )
+        return result
 
     def _execute(
         self, request: ExecuteRequest, *, created_object_id: str | None = None

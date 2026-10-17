@@ -1,6 +1,8 @@
 # 06 — Manufacturing checks and export contract
 
-Status: implementation contract v1; not implemented. Depends on specs [01](01-design-document.md), [02](02-operation-contracts.md), and [03](03-geometry-backends.md). Consumes analysis evidence from [05](05-assemblies-physics-and-optimization.md) when requested.
+The initial qualified FDM policy and delivery formats are specified in [27](27-manufacturing-and-delivery.md); broader process checks require separate qualification.
+
+Status: implementation contract v2; initial FDM policy and engineering exports implemented in [27](27-manufacturing-and-delivery.md). Broader process qualification remains pending. Depends on specs [01](01-design-document.md), [02](02-operation-contracts.md), and [03](03-geometry-backends.md). Consumes analysis evidence from [05](05-assemblies-physics-and-optimization.md) when requested.
 
 ## Manufacturing profiles and checks
 
