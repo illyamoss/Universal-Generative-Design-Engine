@@ -57,6 +57,7 @@ from design_engine.contracts import (
     SetWidthArguments,
     SphereArguments,
 )
+from design_engine.import_contracts import CadImportArguments
 from design_engine.mesh_field_contracts import (
     CadToMeshArguments,
     CalibratedLatticeArguments,
@@ -264,6 +265,7 @@ class Engine:
         if operation.name in {
             "geometry.mesh_boolean",
             "geometry.mesh_import",
+            "geometry.cad_import",
             "geometry.cad_to_mesh",
             "geometry.field_reinitialize",
             "geometry.field_offset",
@@ -661,7 +663,7 @@ class Engine:
         dependencies: set[str],
         created_object_id: str | None,
     ) -> dict[str, Any]:
-        """Execute native mesh/field operations and publish source plus preview atomically."""
+        """Execute native interchange/field operations and publish source plus preview atomically."""
         objects: list[dict[str, Any]] = document["objects"]
         name = operation.name
         arguments = operation.arguments
@@ -688,9 +690,49 @@ class Engine:
             mesh_path = temporary / "result.obj"
             preview_path = temporary / "preview.glb"
             vdb_path = temporary / "result.vdb"
+            step_path = temporary / "result.step"
             source_upload: tuple[str, str, bytes] | None = None
             try:
-                if name == "geometry.mesh_import":
+                if name == "geometry.cad_import":
+                    upload_cad = CadImportArguments.model_validate(arguments)
+                    try:
+                        data = (
+                            base64.b64decode(upload_cad.data_base64, validate=True)
+                            if upload_cad.data_base64 is not None
+                            else self.artifact(
+                                request.workspace_id, str(upload_cad.source_artifact_id)
+                            ).read_bytes()
+                        )
+                    except (ValueError, binascii.Error) as exc:
+                        raise EngineError(
+                            "invalid_input", "STEP upload must be valid base64"
+                        ) from exc
+                    if not data or len(data) > 16 * 1024 * 1024:
+                        raise EngineError(
+                            "resource_limit", "STEP upload must be nonempty and at most sixteen MiB"
+                        )
+                    uploaded = temporary / "uploaded.step"
+                    uploaded.write_bytes(data)
+                    measurements = create_solid(
+                        "cad_import",
+                        {
+                            "source_step_path": str(uploaded),
+                            "source_up_axis": upload_cad.source_up_axis,
+                            "component_path": upload_cad.component_path,
+                        },
+                        step_path,
+                        temporary / "preview.stl",
+                    )
+                    stl_to_glb(temporary / "preview.stl", preview_path)
+                    source_upload = ("model/step", ".step", data)
+                    output_representation = "opencascade_brep"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = {
+                        "source_up_axis": upload_cad.source_up_axis,
+                        "component_path": upload_cad.component_path,
+                        "source_sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                elif name == "geometry.mesh_import":
                     upload = MeshImportArguments.model_validate(arguments)
                     try:
                         data = (
@@ -1043,7 +1085,7 @@ class Engine:
                         "source_field_artifact_id": source["field_artifact_id"],
                         "voxel_size_mm": source["measurements"]["voxel_size_mm"],
                     }
-            except ValidationError as exc:
+            except (ValidationError, InvalidGeometry) as exc:
                 raise EngineError("invalid_input", str(exc), operation.id) from exc
             except (
                 BackendFailure,
@@ -1056,7 +1098,12 @@ class Engine:
 
             if target is None and len(objects) >= MAX_WORKSPACE_OBJECTS:
                 raise EngineError("resource_limit", "Workspace object limit is 64")
-            if output_representation == "openvdb_level_set":
+            if output_representation == "opencascade_brep":
+                payloads = [
+                    ("model/step", ".step", step_path.read_bytes()),
+                    ("model/gltf-binary", ".glb", preview_path.read_bytes()),
+                ]
+            elif output_representation == "openvdb_level_set":
                 payloads = [
                     ("application/x-openvdb", ".vdb", vdb_path.read_bytes()),
                     ("model/gltf-binary", ".glb", preview_path.read_bytes()),
@@ -1102,12 +1149,28 @@ class Engine:
                 updated["source_artifact_id"] = ids_by_extension[".source" + source_upload[1]]
                 recorded["source_artifact_id"] = updated["source_artifact_id"]
                 original_arguments = {
-                    "format": recorded["format"],
-                    "source_unit": recorded["source_unit"],
+                    **(
+                        {"component_path": original_arguments.get("component_path")}
+                        if name == "geometry.cad_import"
+                        else {
+                            "format": recorded["format"],
+                            "source_unit": recorded["source_unit"],
+                        }
+                    ),
                     "source_up_axis": recorded["source_up_axis"],
                     "source_artifact_id": updated["source_artifact_id"],
                 }
-            if output_representation == "openvdb_level_set":
+            if output_representation == "opencascade_brep":
+                updated["native_artifact_id"] = ids_by_extension[".step"]
+                updated["label"] = next(
+                    (
+                        node["name"]
+                        for node in measurements["step_import"]["hierarchy"]
+                        if node["path"] == recorded["component_path"] and node["name"]
+                    ),
+                    "Imported CAD",
+                )
+            elif output_representation == "openvdb_level_set":
                 updated["field_artifact_id"] = ids_by_extension[".vdb"]
                 updated.pop("mesh_artifact_id", None)
             else:
@@ -1140,11 +1203,14 @@ class Engine:
                 "artifact_id": ids_by_extension[".glb"],
                 "measurements": measurements,
             }
-            output[
-                "field_artifact_id"
-                if output_representation == "openvdb_level_set"
-                else "mesh_artifact_id"
-            ] = ids_by_extension[".vdb" if output_representation == "openvdb_level_set" else ".obj"]
+            source_key, source_extension = {
+                "opencascade_brep": ("native_artifact_id", ".step"),
+                "openvdb_level_set": ("field_artifact_id", ".vdb"),
+                "manifold_mesh": ("mesh_artifact_id", ".obj"),
+            }[output_representation]
+            output[source_key] = ids_by_extension[source_extension]
+            if source_upload is not None:
+                output["source_artifact_id"] = updated["source_artifact_id"]
             result = {
                 "status": "succeeded",
                 "execution_id": self._id("exec"),

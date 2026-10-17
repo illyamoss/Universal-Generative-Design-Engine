@@ -44,6 +44,7 @@ from design_engine.contracts import (
     SetWidthArguments,
     SphereArguments,
 )
+from design_engine.import_contracts import CadImportArguments
 from design_engine.mesh_field_contracts import (
     CadToMeshArguments,
     CalibratedLatticeArguments,
@@ -209,6 +210,13 @@ OPERATIONS = {
     ),
     ("geometry.sphere", 1): OperationDefinition("geometry.sphere", 1, SphereArguments),
     ("geometry.cylinder", 1): OperationDefinition("geometry.cylinder", 1, CylinderArguments),
+    ("geometry.cad_import", 1): OperationDefinition(
+        "geometry.cad_import",
+        1,
+        CadImportArguments,
+        backend="opencascade",
+        representation="opencascade_brep",
+    ),
     ("geometry.mesh_import", 1): OperationDefinition(
         "geometry.mesh_import",
         1,

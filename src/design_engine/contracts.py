@@ -281,6 +281,7 @@ class Operation(StrictModel):
         "geometry.cylinder",
         "geometry.mesh_boolean",
         "geometry.mesh_import",
+        "geometry.cad_import",
         "geometry.cad_to_mesh",
         "geometry.field_reinitialize",
         "geometry.field_offset",

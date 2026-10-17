@@ -46,6 +46,7 @@ from solid_features import (
     reject_self_intersection,
     topology,
 )
+from step_import import import_step
 
 TOLERANCE = 1e-6
 PREVIEW_LINEAR_DEFLECTION_MM = 0.01
@@ -241,7 +242,20 @@ def loft_profiles(parameters: dict[str, Any]) -> object:
 def main() -> None:
     request: dict[str, Any] = json.load(sys.stdin)
     primitive, parameters = request["primitive"], request["parameters"]
-    if primitive == "cad_tessellate":
+    import_metadata: dict[str, Any] = {}
+    if primitive == "cad_import":
+        shape, import_metadata = import_step(parameters)
+        if not 1 <= solid_count(shape) <= 128 or has_free_geometry(shape):
+            raise ValueError(
+                "STEP import requires at most 128 solids and no free surfaces, edges or points"
+            )
+        for solid in members(shape, TopAbs_SOLID):
+            if not BRepCheck_Analyzer(solid).IsValid():
+                raise ValueError("STEP import contains an invalid solid")
+            solid_volume = measure(solid)[0]
+            if not math.isfinite(solid_volume) or solid_volume <= 0:
+                raise ValueError("STEP import requires valid positive-volume solids")
+    elif primitive == "cad_tessellate":
         shape = read_step(parameters["source_step_path"])
     elif primitive in FEATURES:
         source = (
@@ -369,8 +383,13 @@ def main() -> None:
     count = solid_count(shape)
     if count == 0 or not math.isfinite(volume) or volume <= 0:
         raise RuntimeError("OpenCASCADE returned no valid positive-volume solid")
-    if (primitive in FEATURES or primitive in {"cad_translate", "cad_rotate", "cad_loft"}) and any(
-        abs(value) > 10000 + TOLERANCE for point in bounds for value in point
+    if (
+        primitive in FEATURES
+        or primitive in {"cad_translate", "cad_rotate", "cad_loft", "cad_import"}
+    ) and any(
+        not math.isfinite(value) or abs(value) > 10000 + TOLERANCE
+        for point in bounds
+        for value in point
     ):
         raise ValueError("Geometry must remain within [-10000, 10000] mm")
 
@@ -425,6 +444,7 @@ def main() -> None:
     print(
         json.dumps(
             {
+                **({"step_import": import_metadata} if import_metadata else {}),
                 "volume_mm3": volume,
                 "solid_count": count,
                 "bounds_mm": bounds,
