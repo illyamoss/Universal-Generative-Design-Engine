@@ -1,7 +1,7 @@
 # 25 — Engineering inspection and snapshots
 
 Implementation contract v1. Inspection derives evidence from a pinned revision without
-changing geometry, history or revision pointers. Blender remains deferred.
+changing geometry, history or revision pointers.
 
 `engine_inspect` and `POST /api/inspect` accept workspace, source revision, idempotency
 key and one registered operation (`id`, `name`, `version`, `arguments`). Only inspection

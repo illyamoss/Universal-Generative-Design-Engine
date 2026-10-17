@@ -12,7 +12,6 @@ Adapters translate registered operation inputs to native library calls and retur
 | Curves/profiles, extrusion/revolution, sweep/loft, fillet/chamfer, shell, offset, sewing | OpenCASCADE | Native B-Rep and diagnostics, or typed failure |
 | Sparse implicit solids, level-set booleans and field blends | OpenVDB | Native grid, grid transform/background/narrow-band metadata |
 | Closed triangle mesh solids and mesh booleans | Manifold | Native mesh plus manifold/closure checks for requested use |
-| Artistic mesh/surface editing | Blender; see spec 04 | Blender asset reference, with explicit import/export conversions |
 
 ## Mesh and field operation scope
 
@@ -28,7 +27,7 @@ Primitives include box, sphere, cylinder, cone, torus, and gyroid lattice block.
 
 ## Representation and conversions
 
-B-Rep, field, and mesh solids retain their own authoritative artifacts. A route that needs another representation requests conversion explicitly and records source revision, library/version, error/tolerance, resolution, and checks. No operation silently voxelizes precision features or converts open artistic surfaces into solids.
+B-Rep, field, and mesh solids retain their own authoritative artifacts. A route that needs another representation requests conversion explicitly and records source revision, library/version, error/tolerance, resolution, and checks. No operation silently voxelizes precision features or converts open engineering surfaces into solids.
 
 - OpenVDB grid transform, voxel size, sign convention, background and narrow-band width travel together. Boolean min/max preserves sign/zero-surface intent but may need the library's reinitialization before distance-based downstream operations.
 - OpenVDB surface extraction is the library's meshing operation; the resulting mesh receives independent checks. Manifold guarantees apply to its supported valid inputs/operations, not arbitrary input data.

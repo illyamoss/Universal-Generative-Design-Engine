@@ -1,7 +1,7 @@
 # 24 — Managed STEP import and component reuse
 
 Status: implementation contract v1. Extends [geometry](03-geometry-backends.md) and
-[managed interchange](23-physical-lattices-and-field-distance.md). Blender remains deferred.
+[managed interchange](23-physical-lattices-and-field-distance.md).
 
 ## Operation and authority
 
@@ -41,7 +41,7 @@ Original source and hierarchy preserve names and assembly provenance. The canoni
 STEP is geometry authority for subsequent modeling; it does not promise to preserve
 editable XDE assembly structure, colors, PMI, physical materials or feature history.
 Warnings state this boundary. Joints, instance-aware editing and assembly motion remain
-in the later assembly slice. Textures/reference images belong to later artistic import.
+in the later assembly slice. Reference-data import is separate from STEP solid import.
 
 ## Validation and lifecycle
 

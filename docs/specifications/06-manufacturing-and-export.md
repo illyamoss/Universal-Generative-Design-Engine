@@ -12,9 +12,8 @@ Use available backend queries and established tools for dimensions, minimum wall
 
 | Format | Source/role | Required checks |
 | --- | --- | --- |
-| `.blend` package | Editable artistic scene | Resolve dependencies; reopen package and preserve declared editability |
-| Rendered image/animation | Blender presentation | Record revision and render/camera/frame settings |
-| GLB | Viewer and interoperable preview | Supported hierarchy/material/texture/rig/morph/animation round trip; report losses and units |
+| Technical image/report | Engineering presentation | Record revision, units, camera and evidence settings |
+| GLB | Viewer and interoperable preview | Geometry, transforms and technical appearance round trip; report losses and units |
 | STL/3MF | Manufacturing mesh | Suitable solid mesh, units, orientation, triangle validity; use established writers |
 | STEP | Precision CAD | Valid OpenCASCADE B-Rep and supported assembly metadata; reopen and inspect |
 | Hybrid package | Precision interfaces plus organic/field/mesh regions | Include each component, transforms, units, revision manifest and named interfaces |

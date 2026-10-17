@@ -12,16 +12,16 @@ The design document contains these collections. Empty collections are valid; opt
 
 | Field | Contract |
 | --- | --- |
-| `conventions` | Length unit, right-handed Z-up frame and tolerance profile. Animation additionally specifies frame rate and frame range. |
+| `conventions` | Length unit, right-handed Z-up frame and tolerance profile. |
 | `intent` | Target uses, brief, reference artifact IDs, named objectives/constraints and their verification methods. Keep-out volumes and preserved interfaces reference object/selection IDs. |
 | `parameters` | Unique names, declared dimension/type and either a literal value or restricted arithmetic expression. Expressions reference other parameters by name. |
 | `operations` | Ordered feature definitions: stable operation ID, registered name/version, arguments, explicit dependencies and named outputs. Updated definitions replace the old definition in the new snapshot. |
 | `objects` | Stable ID, label, kind, optional parent ID, local transform, authoritative asset reference and semantic selections. Instances reference an asset; their transforms and labels are independent. |
-| `resources` | Typed references for appearance materials, physical materials, images, cameras, lights, rigs, clips, joints and analysis/manufacturing definitions. Only supported resource schemas are accepted. |
+| `resources` | Typed references for appearance materials, physical materials, reference data, cameras, attachment frames, joints and analysis/manufacturing definitions. Only supported resource schemas are accepted. |
 
-The server materializes object/asset references from operation results. Clients change the document through registered operations, not unrestricted document patches. Large geometry, Blender node graphs and solver arrays remain in native artifacts. A Blender asset may own many objects; each metadata reference includes an adapter-resolvable native locator. Metadata and native scene changes commit together.
+The server materializes object/asset references from operation results. Clients change the document through registered operations, not unrestricted document patches. Large geometry and solver arrays remain in native artifacts. Metadata and native geometry changes commit together.
 
-Appearance materials and physical materials are distinct resource types. Character rigs and mechanical joints are distinct. Open artistic surfaces are valid for visual use; solid operations require their own validity checks. A document may contain both artistic and engineering objects.
+Appearance materials and physical materials are distinct resource types. Open engineering surfaces require explicit operation support; solid operations enforce closure and validity checks.
 
 ### Values and references
 
@@ -68,7 +68,7 @@ Artifacts become discoverable only after metadata commits. A crash before commit
 - **D2 — Relationships:** a hole-center parameter equals half the plate width. A width change rebuilds the position; an expression cycle or length-plus-angle expression fails without moving the pointer.
 - **D3 — Alternatives:** fork `wide` from `main`, edit `wide`, compare both, and promote it with the expected `main` revision. A stale promotion conflicts. Reopening retains both histories.
 - **D4 — Atomicity:** a two-operation batch fails on the second operation; neither result is published. Retry after a simulated post-commit crash returns the original revision once.
-- **D5 — Artistic assets:** change a character pose without destroying its editable rig, UVs or textures. Reopen the asset with all dependencies. An open surface succeeds for visual use and fails a solid-only operation with a representation diagnostic.
+- **D5 — Engineering assets:** preserve authoritative CAD/mesh/field representations and dependencies across edits and reopen. Open surfaces fail solid-only operations with an explicit representation diagnostic.
 - **D6 — Evidence:** a render/analysis started on revision A finishes after B becomes current. It remains attached to A and never appears as verification of B.
 - **D7 — Identity:** rename an object without breaking references; delete a selected face through a topology change and receive a missing/ambiguous-selection error rather than applying a load to another face.
 
