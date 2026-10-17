@@ -249,6 +249,14 @@ class TransientFlow(StrictModel):
     inner_iterations: int = Field(default=50, ge=1, allow_inf_nan=False)
 
 
+class WallRefinement(StrictModel):
+    size_ratio: float = Field(
+        gt=0, lt=1, allow_inf_nan=False, description="Wall size target as a fraction of size_mm."
+    )
+    transition_distance_mm: Positive
+    sampling: int = Field(default=100, ge=2, le=1000)
+
+
 class FluidArguments(MeshSettings):
     verification: AnalysisVerification | None = None
     size_mm: Positive
@@ -260,6 +268,14 @@ class FluidArguments(MeshSettings):
     initial_velocity_m_s: tuple[Finite, Finite, Finite] | None = None
     cfl_number: Positive = 50.0
     slope_limiter: Literal["NONE", "VENKATAKRISHNAN", "VAN_ALBADA_EDGE", "BARTH_JESPERSEN"] = "NONE"
+    wall_refinement: WallRefinement | None = Field(
+        default=None,
+        description="Optional Gmsh isotropic wall refinement; not boundary-layer or y-plus certification.",
+    )
+    gradient_method: Literal["GREEN_GAUSS", "WEIGHTED_LEAST_SQUARES"] = Field(
+        default="GREEN_GAUSS",
+        description="Explicit SU2 gradient reconstruction; no automatic fallback.",
+    )
     spatial_order: Literal[1, 2] = Field(
         default=2,
         description="SU2 FDS upwind order: 1 disables MUSCL, 2 enables it. Never changed automatically.",

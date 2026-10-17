@@ -77,6 +77,33 @@ Keep process success, solver completion, residual convergence, mesh quality, mes
 
 SU2 FDS accepts explicit `spatial_order: 1|2`, default 2. First order disables MUSCL; second order enables it with the requested existing slope limiter. No automatic fallback changes accuracy. The angled branch fixture improves all-equation residual convergence from the former second-order/1,000-iteration run to a converged explicitly requested first-order/2,500-iteration run at unchanged −8 target. Its intentionally coarse mesh **still fails mass balance** and must report failed solution adequacy. This fixture qualifies honest convergence improvement and rejection of inadequate flow, not an engineering-approved branching design. Independent VTK port-surface integration checks native SU2 flux units/signs.
 
+## Explicit flow mesh and gradient controls
+
+Fluid requests optionally accept `wall_refinement` with `size_ratio` strictly between 0 and 1,
+positive `transition_distance_mm`, and `sampling` from 2 to 1000 (default 100). Gmsh's native
+Distance field samples the selected no-slip wall surfaces; a Threshold background field
+requests `size_mm * size_ratio` at the sampled wall, increasing to `size_mm` at the declared
+transition distance. Native sampling and tetrahedral meshing determine the actual sizes;
+these are sizing targets, not guaranteed edge lengths. The region selections, units, quality
+checks and resource budgets remain in force. No wall refinement is applied unless requested.
+A spatial study keeps the ratio and physical transition distance fixed while decreasing
+`size_mm`, so both wall and bulk sizing targets decrease. This is isotropic tetrahedral
+refinement, not a prismatic boundary-layer mesh or a wall-y-plus certificate.
+
+`gradient_method` explicitly selects SU2 `GREEN_GAUSS` (existing default) or
+`WEIGHTED_LEAST_SQUARES`. The requested method and wall sizing are retained in measurements,
+request archives and native configurations/worker source. They never change automatically
+on failure and do not relax residual, balance or adequacy tolerances. A single run still
+cannot pass mesh adequacy. Adjoint runs inherit the same explicit primal configuration.
+
+Acceptance: a real Gmsh/SU2 duct comparison preserves analytic domain volume/bounds, retains
+both requested reconstruction methods and produces shorter surface edges and more volume
+elements with wall refinement. Invalid ratios, distances, sampling and methods fail at the
+contract boundary. Existing coarse branch and transient rejection cases remain valid;
+these controls alone do not qualify an adequate branching or turbulent design.
+
+Native sizing follows [Gmsh Distance and Threshold fields](https://gmsh.info/doc/texinfo/gmsh.html#Mesh-size-fields).
+
 ## Recovery and acceptance
 
 Use existing MCP/HTTP analysis and Celery job entry points. Recommend queued execution for studies. Cancellation is checked during and between levels, stops the owned native process and prevents publication. Live polling renews the attempt lease; stale tokens and cancelled attempts cannot renew it. Worker loss still expires normally. A failed later level retains diagnostic inputs/logs, never publishes a partial selected solution, and allows correction/retry under the existing evidence transaction rules. Enforce the existing 256 MiB delivery budget while accumulating levels.
@@ -97,3 +124,23 @@ Native SU2 configuration and output semantics follow the pinned [configuration t
 ## Local qualification record · 2026-10-17
 
 The preceding analysis-verification slice passed 440 tests in the broader regression run. For this temporal extension, all 82 affected native analysis, job, contract and adequacy tests passed in 252.74 seconds, including real SU2, Redis and MCP execution. After the final baseline-archive adjustment, the 39 contract/orchestration tests and the real transient SU2 case passed again. That transient fixture preserves duration and mesh identity but fails the declared pressure-stability check and mass balance, so it does not qualify an adequate transient design. Ruff formatting/lint, strict mypy and the diff whitespace check passed. Viewer source was unchanged; its build/browser checks were not repeated. Remote Linux CI has not been inferred from these local runs.
+
+
+## Flow mesh-control qualification · 2026-10-18
+
+The real native duct wall-refinement comparison passes: surface-edge median decreases by
+more than 25%, volume element count increases, and analytic domain bounds and volume are
+preserved. Both SU2 gradient selections execute with the requested native configuration.
+This is a sizing/control qualification, not a new passing fluid-adequacy reference.
+
+Exploratory angled-branch runs with weighted least-squares reconstruction at 5, 3 and 2 mm
+still fail default mass balance; the 2 mm run converges but has about 24.3% imbalance.
+First-order Green–Gauss with a 0.5 wall-size ratio and 2 mm transition distance also fails
+balance at 3 and 2.5 mm; its 2 mm run exceeds the existing 150-second solver timeout and
+returns diagnostic failure. No tolerances or method are changed in response. An adequate
+branching-flow reference and turbulence wall-resolution evidence remain unfinished.
+
+The affected analysis, optimization, contract, verification and job/recovery suites pass
+locally with required native dependencies: 99 tests in 571.50 seconds. Ruff formatting,
+lint, strict mypy and whitespace checks pass. Viewer code is unchanged; browser/build
+checks were not repeated. These local results do not imply remote CI passed.

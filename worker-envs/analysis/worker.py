@@ -228,7 +228,28 @@ def mesh_geometry(arguments, fluid=False):
             gmsh.model.addPhysicalGroup(2, walls, name="wall")
             regions["wall"] = {"face_tags": walls, "face_count": len(walls)}
         size = arguments["size_mm"] * 0.001
-        gmsh.option.setNumber("Mesh.MeshSizeMin", size)
+        wall_refinement = arguments.get("wall_refinement") if fluid else None
+        if wall_refinement:
+            distance = gmsh.model.mesh.field.add("Distance")
+            gmsh.model.mesh.field.setNumbers(distance, "SurfacesList", walls)
+            gmsh.model.mesh.field.setNumber(distance, "Sampling", wall_refinement["sampling"])
+            threshold = gmsh.model.mesh.field.add("Threshold")
+            gmsh.model.mesh.field.setNumber(threshold, "InField", distance)
+            gmsh.model.mesh.field.setNumber(
+                threshold, "SizeMin", size * wall_refinement["size_ratio"]
+            )
+            gmsh.model.mesh.field.setNumber(threshold, "SizeMax", size)
+            gmsh.model.mesh.field.setNumber(threshold, "DistMin", 0)
+            gmsh.model.mesh.field.setNumber(
+                threshold, "DistMax", wall_refinement["transition_distance_mm"] * 0.001
+            )
+            gmsh.model.mesh.field.setAsBackgroundMesh(threshold)
+            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+            gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
+            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+        gmsh.option.setNumber(
+            "Mesh.MeshSizeMin", size * wall_refinement["size_ratio"] if wall_refinement else size
+        )
         gmsh.option.setNumber("Mesh.MeshSizeMax", size)
         gmsh.option.setNumber("Mesh.ElementOrder", 1 if fluid else 2)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1)
@@ -454,7 +475,7 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_drag_objective=False):
         f"MARKER_OUTLET= ( {', '.join(outlet_markers)} )",
         f"MARKER_PLOTTING= ( {', '.join(markers)} )",
         f"MARKER_MONITORING= ( {', '.join(['wall', *(region['name'] for region in outlets)])} )",
-        "NUM_METHOD_GRAD= GREEN_GAUSS",
+        f"NUM_METHOD_GRAD= {arguments.get('gradient_method', 'GREEN_GAUSS')}",
         "CONV_NUM_METHOD_FLOW= FDS",
         f"CFL_NUMBER= {arguments['cfl_number']:.16g}",
         f"CONV_FIELD= ( {', '.join(residual_fields)} )",
@@ -704,6 +725,8 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_drag_objective=False):
         "residual_convergence": "converged" if residual_converged else "not_converged",
         "residual_target_log10": target,
         "spatial_order": arguments.get("spatial_order", 2),
+        "gradient_method": arguments.get("gradient_method", "GREEN_GAUSS"),
+        "wall_refinement": arguments.get("wall_refinement"),
         "step_final_log10_residuals": step_residuals,
         "conservation": conservation,
         "flow_regime": "transient" if transient else "steady",

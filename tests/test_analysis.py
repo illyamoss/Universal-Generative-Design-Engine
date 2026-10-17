@@ -1133,3 +1133,42 @@ def test_invalid_verification_field_semantics_never_publish_solution(tmp_path, q
     assert "result_artifact_id" not in result["outputs"]["result"]
     assert "diagnostic_artifact_id" in result["outputs"]["result"]
     assert engine.workspace(workspace)["main_revision"] == made["result_revision"]
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_wall_refinement_reduces_surface_edges_and_preserves_domain(tmp_path):
+    import pyvista as pv
+
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    args = internal_fluid(made["outputs"]["duct"]["object_id"], size=5)
+    args.update(spatial_order=1, cfl_number=5, maximum_iterations=2500)
+    medians = []
+    counts = []
+    for method, refinement in [
+        ("GREEN_GAUSS", None),
+        ("WEIGHTED_LEAST_SQUARES", {"size_ratio": 0.5, "transition_distance_mm": 2}),
+    ]:
+        args.update(gradient_method=method, wall_refinement=refinement)
+        result = engine.analyze(
+            request(workspace, made["result_revision"], "analysis.fluid_internal", args, key=method)
+        )
+        assert result["status"] == "succeeded", result
+        output = result["outputs"]["result"]
+        evidence = output["measurements"]
+        assert evidence["gradient_method"] == method
+        expected_refinement = {**refinement, "sampling": 100} if refinement else None
+        assert evidence["wall_refinement"] == expected_refinement
+        assert evidence["mesh_adequacy"] == "not_evaluated"
+        assert evidence["solution_adequacy"] != "pass"
+        assert evidence["conservation"]["relative_tolerance"] == 0.01
+        config = engine.artifact(workspace, output["input_artifact_id"]).read_text()
+        assert f"NUM_METHOD_GRAD= {method}" in config
+        grid = pv.read(engine.artifact(workspace, output["result_artifact_id"]))
+        assert grid.volume == pytest.approx(0.1 * 0.01 * 0.01, rel=1e-6)
+        assert np.asarray(grid.bounds) == pytest.approx([0, 0.1, 0, 0.01, 0, 0.01], abs=1e-9)
+        edges = grid.extract_surface(algorithm="dataset_surface").extract_all_edges()
+        medians.append(float(np.median(edges.compute_cell_sizes(length=True)["Length"])))
+        counts.append(grid.n_cells)
+    assert medians[1] < 0.75 * medians[0]
+    assert counts[1] > counts[0]

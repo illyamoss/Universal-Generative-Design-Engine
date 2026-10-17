@@ -174,6 +174,8 @@ class OperationDefinition:
                     "pressure_drop_relative_tolerance": 0.4,
                     "default_residual_target_log10": -8,
                     "residual_scope": "all active pressure, velocity and turbulence equations",
+                    "gradient_methods": ["GREEN_GAUSS", "WEIGHTED_LEAST_SQUARES"],
+                    "wall_sizing": "optional native Gmsh Distance/Threshold isotropic refinement; no wall-y-plus certification",
                     "branch_qualification": "explicit first-order residual convergence; coarse mass balance fails",
                     "transient_temporal_case": (
                         "native time-step study detects an unstable peak and failed mass balance; "
@@ -186,6 +188,7 @@ class OperationDefinition:
                         "tests/test_analysis.py::test_transient_time_step_refinement_rejects_unstable_unbalanced_solution",
                         "tests/test_analysis.py::test_branched_internal_flow_supports_multiple_ports",
                         "tests/test_analysis.py::test_internal_flow_accepts_multiple_fluid_volumes",
+                        "tests/test_analysis.py::test_wall_refinement_reduces_surface_edges_and_preserves_domain",
                     ],
                 },
                 runtime={

@@ -281,3 +281,34 @@ def test_time_refinement_and_time_reductions_require_transient_fluid():
                 },
             }
         )
+
+
+@pytest.mark.parametrize("method", ["GREEN_GAUSS", "WEIGHTED_LEAST_SQUARES"])
+def test_explicit_flow_gradient_and_wall_sizing_contract(method):
+    arguments = FluidArguments.model_validate(
+        {
+            **fluid_arguments(),
+            "gradient_method": method,
+            "wall_refinement": {"size_ratio": 0.25, "transition_distance_mm": 2},
+        }
+    )
+    assert arguments.gradient_method == method
+    assert arguments.wall_refinement.size_ratio == 0.25
+    assert arguments.wall_refinement.sampling == 100
+    assert arguments.verification is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"gradient_method": "automatic"},
+        {"wall_refinement": {"size_ratio": 1, "transition_distance_mm": 2}},
+        {"wall_refinement": {"size_ratio": 0, "transition_distance_mm": 2}},
+        {"wall_refinement": {"size_ratio": 0.5, "transition_distance_mm": 0}},
+        {"wall_refinement": {"size_ratio": 0.5, "transition_distance_mm": 2, "sampling": 1}},
+        {"wall_refinement": {"size_ratio": float("nan"), "transition_distance_mm": 2}},
+    ],
+)
+def test_flow_mesh_controls_reject_invalid_requests(change):
+    with pytest.raises(ValidationError):
+        FluidArguments.model_validate({**fluid_arguments(), **change})
