@@ -56,6 +56,8 @@ def preflight(operations: list[Operation], document: dict[str, Any]) -> None:
             if operation.name.startswith("revision."):
                 raise ValueError("Revision pointer actions cannot compose in a batch")
             definition = OPERATIONS[(operation.name, operation.version)]
+            if definition.effect != "mutate":
+                raise ValueError("Only mutation operations compose in a batch")
             arguments = resolve_results(operation.arguments, outputs)
             if operation.name == "document.set_parameter":
                 change = SetParameterArguments.model_validate(arguments)

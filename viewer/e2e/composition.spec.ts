@@ -52,6 +52,37 @@ async function open(page: Page, workspaceId: string) {
   await page.getByRole("button", { name: "Open", exact: true }).click();
 }
 
+test("inspection controls isolate, clip and reset when a revision loads", async ({
+  page,
+  request,
+}) => {
+  const scene = await createScene(request, 2);
+  await page.goto("/");
+  await open(page, scene.workspaceId);
+  await expect(page.locator("#status")).toContainText(scene.revisionId);
+  const initialCanvas = await page.locator("canvas").screenshot();
+  const selected = page.getByLabel("Selected object", { exact: true });
+  const options = selected.locator("option");
+  await expect(options).toHaveCount(3);
+  const value = await options.nth(1).getAttribute("value");
+  if (!value) throw new Error("Object option has no identifier");
+  await selected.selectOption(value);
+  await page.getByLabel("Isolate selected object").check();
+  await page.getByLabel("Clipping axis").selectOption("X");
+  await page.getByLabel("Clipping position in millimeters").fill("8");
+  await expect
+    .poll(async () => Buffer.compare(initialCanvas, await page.locator("canvas").screenshot()))
+    .not.toBe(0);
+  await page.getByLabel("Camera view").selectOption("Top");
+  await page.getByRole("button", { name: "Fit design" }).click();
+  await expect(page.locator("canvas")).toBeVisible();
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(page.locator("#status")).toContainText(scene.revisionId);
+  await expect(page.getByLabel("Isolate selected object")).not.toBeChecked();
+  await expect(page.getByLabel("Clipping axis")).toHaveValue("");
+  await expect(selected).toHaveValue("");
+});
+
 test("loads every real object preview before announcing a revision", async ({ page, request }) => {
   const scene = await createScene(request, 2);
   const loaded: string[] = [];

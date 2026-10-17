@@ -1,6 +1,7 @@
 """The small, explicit registry of implemented operations."""
 
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -45,6 +46,11 @@ from design_engine.contracts import (
     SphereArguments,
 )
 from design_engine.import_contracts import CadImportArguments
+from design_engine.inspection_contracts import (
+    ClearanceArguments,
+    SectionArguments,
+    SnapshotArguments,
+)
 from design_engine.mesh_field_contracts import (
     CadToMeshArguments,
     CalibratedLatticeArguments,
@@ -68,15 +74,31 @@ class OperationDefinition:
     input_model: type[BaseModel]
     backend: str = "manifold3d"
     representation: str = "manifold_mesh"
-    effect: Literal["read", "mutate"] = "mutate"
+    effect: Literal["read", "derive", "mutate"] = "mutate"
 
     def capability(self) -> dict[str, Any]:
+        qualification: dict[str, Any] = {"status": "verified"}
+        if self.backend == "pyvista":
+            try:
+                installed = {name: version(name) for name in ("pyvista", "vtk")}
+            except PackageNotFoundError:
+                qualification = {
+                    "status": "unverified",
+                    "reason": "Install requirements-render.lock to enable inspection rendering",
+                }
+            else:
+                qualification["backend_versions"] = installed
+                if installed != {"pyvista": "0.49.1", "vtk": "9.7.1"}:
+                    qualification.update(
+                        status="unverified",
+                        reason="Installed render versions differ from the qualified lock",
+                    )
         return {
             "version": self.version,
             "effect": self.effect,
             "backend": self.backend,
             "representation": self.representation,
-            "status": "verified",
+            **qualification,
             "limits": {
                 "workspace_objects": MAX_WORKSPACE_OBJECTS,
                 "batch_operations": MAX_BATCH_OPERATIONS,
@@ -85,7 +107,9 @@ class OperationDefinition:
                 "parametric_modeling_operations": MAX_PARAMETRIC_OPERATIONS,
             },
             "input_schema": self.input_model.model_json_schema()
-            if self.name == "document.set_parameter" or self.name.startswith("revision.")
+            if self.effect != "mutate"
+            or self.name == "document.set_parameter"
+            or self.name.startswith("revision.")
             else input_schema(self.input_model.model_json_schema()),
         }
 
@@ -109,6 +133,30 @@ CAD_CREATIONS = {"geometry.cad_cone", "geometry.cad_torus", "geometry.cad_sweep"
 
 
 OPERATIONS = {
+    ("inspection.cad_clearance", 1): OperationDefinition(
+        "inspection.cad_clearance",
+        1,
+        ClearanceArguments,
+        backend="opencascade",
+        representation="opencascade_brep",
+        effect="read",
+    ),
+    ("inspection.section", 1): OperationDefinition(
+        "inspection.section",
+        1,
+        SectionArguments,
+        backend="pyvista",
+        representation="inspection_evidence",
+        effect="derive",
+    ),
+    ("inspection.snapshot", 1): OperationDefinition(
+        "inspection.snapshot",
+        1,
+        SnapshotArguments,
+        backend="pyvista",
+        representation="inspection_evidence",
+        effect="derive",
+    ),
     **{
         (name, 1): OperationDefinition(
             name, 1, model, backend="opencascade", representation="opencascade_brep"

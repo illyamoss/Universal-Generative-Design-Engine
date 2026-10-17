@@ -9,9 +9,12 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.utilities.types import Image
+from mcp.types import CallToolResult, TextContent
 
 from design_engine.application import Engine, EngineError
 from design_engine.contracts import CompareRevisionsRequest, CreateWorkspaceRequest, ExecuteRequest
+from design_engine.inspection_contracts import InspectRequest
 from design_engine.registry import OPERATIONS
 
 
@@ -21,10 +24,6 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     def capabilities() -> dict[str, Any]:
         available = {definition.name: definition.capability() for definition in OPERATIONS.values()}
-        available["pyvista.snapshot"] = {
-            "status": "unverified",
-            "reason": "Headless render not qualified",
-        }
         return available
 
     @mcp.tool()
@@ -51,6 +50,37 @@ def build_app(data_root: Path | None = None) -> FastAPI:
                     **({"operation_id": exc.operation_id} if exc.operation_id else {}),
                 },
             }
+
+    @mcp.tool()
+    def engine_inspect(request: InspectRequest) -> dict[str, Any]:
+        """Measure clearance or derive a section/snapshot for a pinned revision."""
+        try:
+            return engine.inspect(request)
+        except EngineError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_snapshot(request: InspectRequest) -> CallToolResult:
+        """Return a revision-pinned inspection.snapshot as native MCP image content."""
+        if request.operation.name != "inspection.snapshot":
+            return CallToolResult(
+                content=[TextContent(type="text", text="Expected inspection.snapshot")],
+                is_error=True,
+            )
+        result = engine_inspect(request)
+        if result["status"] != "succeeded":
+            return CallToolResult(
+                content=[TextContent(type="text", text=str(result["error"]))], is_error=True
+            )
+        output = result["outputs"][request.operation.id]
+        return CallToolResult(
+            content=[
+                Image(
+                    path=engine.artifact(request.workspace_id, output["artifact_id"])
+                ).to_image_content()
+            ],
+            structured_content=result,
+        )
 
     @mcp.tool()
     def engine_fork_revision(request: ExecuteRequest) -> dict[str, Any]:
@@ -221,6 +251,16 @@ def build_app(data_root: Path | None = None) -> FastAPI:
                     "message": str(exc),
                     **({"operation_id": exc.operation_id} if exc.operation_id else {}),
                 },
+            ) from exc
+
+    @app.post("/api/inspect")
+    def inspect(request: InspectRequest) -> dict[str, Any]:
+        try:
+            return engine.inspect(request)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=409 if exc.code.endswith("conflict") else 400,
+                detail={"code": exc.code, "message": str(exc)},
             ) from exc
 
     app.mount("/mcp", mcp_app)

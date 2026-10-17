@@ -15,7 +15,7 @@ jobs:
       - name: Install in isolated environment
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements.lock
+          .venv/bin/python -m pip install -r requirements-render.lock
           .venv/bin/python -m pip install --no-deps -e .
       - name: Format and lint
         run: |
@@ -23,7 +23,13 @@ jobs:
           .venv/bin/ruff check src tests worker-envs/opencascade worker-envs/openvdb
       - name: Types
         run: .venv/bin/mypy src
-      - name: Real Manifold integration
+      - name: Offscreen software rendering libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y libegl1 libgl1-mesa-dri libopengl0
+      - name: Real Manifold and VTK integration
+        env:
+          UGDE_REQUIRE_RENDER: '1'
+          VTK_DEFAULT_OPENGL_WINDOW: vtkEGLRenderWindow
+          LIBGL_ALWAYS_SOFTWARE: '1'
         run: .venv/bin/pytest -q
 
   opencascade:
@@ -43,13 +49,19 @@ jobs:
       - name: Install application environment
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements.lock
+          .venv/bin/python -m pip install -r requirements-render.lock
           .venv/bin/python -m pip install --no-deps -e .
       - name: Required real OpenCASCADE application integration
         env:
           UGDE_OCC_PYTHON: .data/native-workers/opencascade/bin/python
           UGDE_REQUIRE_OCC: '1'
         run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py tests/test_composition.py tests/test_cad_boolean.py tests/test_cad_rotation.py tests/test_parameters.py tests/test_alternatives.py tests/test_batches.py tests/test_cad_revolve.py tests/test_cad_loft.py tests/test_advanced_cad.py tests/test_cad_import.py
+
+      - name: Native CAD inspection and triangle sections
+        env:
+          UGDE_REQUIRE_OCC: '1'
+          UGDE_REQUIRE_RENDER: '1'
+        run: .venv/bin/pytest -q tests/test_inspection.py -k 'not offscreen and not field'
 
       - uses: actions/setup-node@v4
         with:
@@ -84,7 +96,7 @@ jobs:
       - name: Install application environment
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements.lock
+          .venv/bin/python -m pip install -r requirements-render.lock
           .venv/bin/python -m pip install --no-deps -e .
       - name: Required real OpenVDB and Manifold field integration
         env:
@@ -92,6 +104,11 @@ jobs:
           UGDE_REQUIRE_OPENVDB: '1'
           UGDE_REQUIRE_OCC: '1'
         run: .venv/bin/pytest -q tests/test_mesh_fields.py tests/test_mesh_completion.py
+      - name: Native field section qualification
+        env:
+          UGDE_REQUIRE_OPENVDB: '1'
+          UGDE_REQUIRE_RENDER: '1'
+        run: .venv/bin/pytest -q tests/test_inspection.py -k field
 
   viewer:
     runs-on: ubuntu-latest

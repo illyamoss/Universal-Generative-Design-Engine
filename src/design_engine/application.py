@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from design_engine.adapters import inspection as inspection_adapter
 from design_engine.adapters import openvdb as openvdb_adapter
 from design_engine.adapters.manifold import (
     BackendFailure,
@@ -58,6 +59,7 @@ from design_engine.contracts import (
     SphereArguments,
 )
 from design_engine.import_contracts import CadImportArguments
+from design_engine.inspection_contracts import InspectRequest
 from design_engine.mesh_field_contracts import (
     CadToMeshArguments,
     CalibratedLatticeArguments,
@@ -214,6 +216,183 @@ class Engine:
 
     def execute(self, request: ExecuteRequest) -> dict[str, Any]:
         return self._execute(request)
+
+    def inspect(self, request: InspectRequest) -> dict[str, Any]:
+        """Derive immutable evidence for a pinned revision without moving any pointer."""
+        operation = request.operation
+        definition = OPERATIONS[(operation.name, operation.version)]
+        try:
+            arguments = definition.input_model.model_validate(operation.arguments).model_dump(
+                mode="json"
+            )
+        except ValidationError as exc:
+            raise EngineError("invalid_input", str(exc), operation.id) from exc
+        payload = request.model_dump(mode="json")
+        payload["operation"]["arguments"] = arguments
+        digest = self._fingerprint({"action": "inspection", **payload})
+        key = "inspection:" + request.idempotency_key
+        with self._connect() as connection:
+            prior = self._prior(connection, request.workspace_id, key, digest)
+            if prior is not None:
+                return prior
+        document = self.revision(request.workspace_id, request.source_revision)["document"]
+        by_id = {item["id"]: item for item in document["objects"]}
+        selected_ids = arguments.get(
+            "object_ids", [arguments.get("target_id"), arguments.get("tool_id")]
+        )
+        if any(identity not in by_id for identity in selected_ids):
+            raise EngineError("not_found", "Inspection objects must exist in the pinned revision")
+        with tempfile.TemporaryDirectory(prefix="ugde-inspection-") as directory:
+            temporary = Path(directory)
+            sources = []
+            conversions = []
+            output_path = temporary / (
+                "snapshot.png" if operation.name.endswith("snapshot") else "section.vtp"
+            )
+            try:
+                if operation.name == "inspection.cad_clearance":
+                    if any(
+                        by_id[identity]["representation"] != "opencascade_brep"
+                        for identity in selected_ids
+                    ):
+                        raise EngineError(
+                            "unsupported_representation",
+                            "Exact clearance requires two authoritative CAD solids",
+                        )
+                    evidence = inspection_adapter.run(
+                        operation.name,
+                        {
+                            "target_path": str(
+                                self.artifact(
+                                    request.workspace_id,
+                                    by_id[arguments["target_id"]]["native_artifact_id"],
+                                )
+                            ),
+                            "tool_path": str(
+                                self.artifact(
+                                    request.workspace_id,
+                                    by_id[arguments["tool_id"]]["native_artifact_id"],
+                                )
+                            ),
+                        },
+                    )
+                    conversions = [
+                        {
+                            "object_id": identity,
+                            "source_artifact_id": by_id[identity]["native_artifact_id"],
+                            "representation": "opencascade_brep",
+                        }
+                        for identity in selected_ids
+                    ]
+                else:
+                    for index, identity in enumerate(selected_ids):
+                        obj = by_id[identity]
+                        representation = obj["representation"]
+                        detail: dict[str, Any] = {
+                            "object_id": identity,
+                            "representation": representation,
+                        }
+                        if representation == "opencascade_brep":
+                            source_id = obj["native_artifact_id"]
+                            path = temporary / f"{index}.stl"
+                            create_solid(
+                                "cad_tessellate",
+                                {
+                                    "source_step_path": str(
+                                        self.artifact(request.workspace_id, source_id)
+                                    ),
+                                    "linear_deflection": arguments["linear_deflection"],
+                                    "angular_deflection": arguments["angular_deflection"],
+                                },
+                                temporary / f"{index}.step",
+                                path,
+                            )
+                            detail.update(
+                                {
+                                    "linear_deflection_mm": arguments["linear_deflection"],
+                                    "angular_deflection_rad": arguments["angular_deflection"],
+                                }
+                            )
+                        elif representation == "manifold_mesh":
+                            source_id = obj["mesh_artifact_id"]
+                            path = self.artifact(request.workspace_id, source_id)
+                        elif representation == "openvdb_level_set":
+                            source_id = obj["field_artifact_id"]
+                            path = temporary / f"{index}.obj"
+                            openvdb_adapter.run(
+                                "field_to_mesh",
+                                {"adaptivity": 0},
+                                vdb_path=temporary / f"{index}.vdb",
+                                mesh_path=path,
+                                source_vdb_path=self.artifact(request.workspace_id, source_id),
+                            )
+                            detail["voxel_size_mm"] = obj["measurements"]["voxel_size_mm"]
+                        else:
+                            raise EngineError(
+                                "unsupported_representation",
+                                "Object has no qualified inspection conversion",
+                            )
+                        sources.append({"object_id": identity, "path": str(path)})
+                        conversions.append({**detail, "source_artifact_id": source_id})
+                    evidence = inspection_adapter.run(
+                        operation.name,
+                        {
+                            "name": operation.name,
+                            "arguments": arguments,
+                            "sources": sources,
+                            "output_path": str(output_path),
+                        },
+                    )
+            except (
+                OccBackendFailure,
+                OpenVDBBackendFailure,
+                inspection_adapter.InspectionFailure,
+                OSError,
+                ValueError,
+            ) as exc:
+                raise EngineError("backend_failure", str(exc), operation.id) from exc
+            output = {"measurements": evidence, "arguments": arguments, "sources": conversions}
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "outputs": {operation.id: output},
+            }
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                prior = self._prior(connection, request.workspace_id, key, digest)
+                if prior is not None:
+                    return prior
+                if operation.name != "inspection.cad_clearance":
+                    if not output_path.is_file():
+                        raise EngineError("backend_failure", "Inspection produced no artifact")
+                    data = output_path.read_bytes()
+                    artifact_id = self._id("art")
+                    extension = output_path.suffix
+                    relative = f"artifacts/{hashlib.sha256(data).hexdigest()}{extension}"
+                    destination = self.root / relative
+                    if not destination.exists():
+                        staged = self.root / "artifacts" / f".{uuid.uuid4().hex}.tmp"
+                        staged.write_bytes(data)
+                        os.replace(staged, destination)
+                    connection.execute(
+                        "INSERT INTO artifacts VALUES (?,?,?,?,?,?)",
+                        (
+                            artifact_id,
+                            request.workspace_id,
+                            request.source_revision,
+                            "image/png" if extension == ".png" else "application/vnd.vtk.vtp",
+                            relative,
+                            len(data),
+                        ),
+                    )
+                    output["artifact_id"] = artifact_id
+                connection.execute(
+                    "INSERT INTO executions VALUES (?,?,?,?)",
+                    (request.workspace_id, key, digest, json.dumps(result)),
+                )
+            return result
 
     def _execute(
         self, request: ExecuteRequest, *, created_object_id: str | None = None

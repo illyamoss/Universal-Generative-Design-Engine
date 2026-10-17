@@ -2,11 +2,12 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { disposeObject, loadPreviews, revisionPreviews, workspaceRevision } from "./scene";
+import { InspectionControls } from "./inspection";
 import "./style.css";
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("Viewer root is missing");
-app.innerHTML = `<div id="status">Enter a workspace ID to view its latest design.</div><form id="form"><input id="workspace" aria-label="Workspace ID" placeholder="Workspace ID" /><button>Open</button></form><canvas id="canvas"></canvas>`;
+app.innerHTML = `<div id="status">Enter a workspace ID to view its latest design.</div><form id="form"><input id="workspace" aria-label="Workspace ID" placeholder="Workspace ID" /><button>Open</button></form><aside id="inspection" aria-label="Inspection controls" hidden></aside><canvas id="canvas"></canvas>`;
 const status = document.querySelector<HTMLElement>("#status")!;
 const form = document.querySelector<HTMLFormElement>("#form")!;
 const input = document.querySelector<HTMLInputElement>("#workspace")!;
@@ -25,6 +26,12 @@ light.position.set(1, 2, 3);
 scene.add(light);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
+const inspection = new InspectionControls(
+  document.querySelector<HTMLElement>("#inspection")!,
+  renderer,
+  camera,
+  controls,
+);
 let model: THREE.Object3D | null = null;
 let generation = 0;
 let pending: AbortController | undefined;
@@ -88,6 +95,7 @@ async function openWorkspace(workspaceId: string) {
     if (model) disposeObject(model);
     model = group;
     scene.add(model);
+    inspection.setModel(group, objects);
     const center = bounds.getCenter(new THREE.Vector3());
     const radius = Math.max(bounds.getSize(new THREE.Vector3()).length(), 0.01);
     controls.target.copy(center);
