@@ -55,6 +55,27 @@ async function open(page: Page, workspaceId: string) {
   await page.getByRole("button", { name: "Open", exact: true }).click();
 }
 
+test("keeps inspection reachable on a narrow viewport", async ({ page, request }) => {
+  const scene = await createScene(request, 1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await open(page, scene.workspaceId);
+
+  const panel = page.locator("#inspection");
+  await expect(panel).toBeVisible();
+  const panelBox = await panel.boundingBox();
+  const canvasBox = await page.locator("canvas").boundingBox();
+  expect(panelBox).not.toBeNull();
+  expect(canvasBox).not.toBeNull();
+  expect(panelBox!.x).toBeGreaterThan(0);
+  expect(panelBox!.y).toBeGreaterThan(100);
+  expect(panelBox!.y + panelBox!.height).toBeLessThan(844);
+  expect(canvasBox!.width).toBe(390);
+  expect(canvasBox!.height).toBe(844);
+  await expect(page.getByLabel("Selected object", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Show analysis field")).toBeVisible();
+});
+
 test("inspection controls isolate, clip and reset when a revision loads", async ({
   page,
   request,
