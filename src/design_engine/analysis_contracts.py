@@ -8,7 +8,60 @@ from design_engine.contracts import StrictModel
 
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+Nonnegative = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 RegionName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,39}$")]
+BalanceUnit = Literal["N", "N·m", "W", "kg/s"]
+
+
+def _balance_tolerances() -> dict[BalanceUnit, float]:
+    return {"N": 1e-10, "N·m": 1e-10, "W": 1e-10, "kg/s": 1e-12}
+
+
+class AnalysisQuantity(StrictModel):
+    """A scalar observable and its explicit numerical and optional design tolerances."""
+
+    name: RegionName
+    field: str = Field(min_length=1, max_length=80)
+    component: Annotated[int, Field(ge=0)] | Literal["magnitude"] = 0
+    reduction: Literal["minimum", "maximum"] = "maximum"
+    unit: str = Field(min_length=1, max_length=40)
+    relative_tolerance: float = Field(default=0.02, ge=0, allow_inf_nan=False)
+    absolute_tolerance: float = Field(default=0, ge=0, allow_inf_nan=False)
+    minimum: Finite | None = None
+    maximum: Finite | None = None
+
+    @model_validator(mode="after")
+    def ordered_limits(self) -> Self:
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("Quantity minimum must not exceed maximum")
+        return self
+
+
+class AnalysisVerification(StrictModel):
+    quantities: list[AnalysisQuantity] = Field(min_length=1)
+    # Full, explicitly requested sequence; no automatic change to mesh or solver settings.
+    mesh_sizes_mm: list[Positive] | None = Field(default=None, min_length=3)
+    balance_relative_tolerance: float = Field(default=0.01, gt=0, lt=1, allow_inf_nan=False)
+    balance_absolute_tolerances: dict[BalanceUnit, Nonnegative] = Field(
+        default_factory=_balance_tolerances
+    )
+
+    @model_validator(mode="after")
+    def distinct_quantities_and_refinement(self) -> Self:
+        names = [quantity.name for quantity in self.quantities]
+        if len(names) != len(set(names)):
+            raise ValueError("Verification quantity names must be unique")
+        if self.mesh_sizes_mm and any(
+            coarse <= fine
+            for coarse, fine in zip(self.mesh_sizes_mm, self.mesh_sizes_mm[1:], strict=False)
+        ):
+            raise ValueError("Mesh sizes must be strictly decreasing")
+        return self
+
+
+def validate_refinement(size: float, verification: AnalysisVerification | None) -> None:
+    if verification and verification.mesh_sizes_mm and verification.mesh_sizes_mm[0] != size:
+        raise ValueError("First refinement mesh size must equal size_mm")
 
 
 class BoundaryRegion(StrictModel):
@@ -54,6 +107,7 @@ class NodalForce(StrictModel):
 
 
 class StructuralArguments(MeshArguments):
+    verification: AnalysisVerification | None = None
     youngs_modulus_pa: Positive
     poisson_ratio: float = Field(gt=-1, lt=0.5, allow_inf_nan=False)
     displacements: list[Displacement] = Field(min_length=1, max_length=32)
@@ -61,6 +115,7 @@ class StructuralArguments(MeshArguments):
 
     @model_validator(mode="after")
     def referenced_regions(self) -> Self:
+        validate_refinement(self.size_mm, self.verification)
         if not any(
             all(value is not None for value in item.values_mm) for item in self.displacements
         ):
@@ -86,12 +141,14 @@ class NodalHeat(StrictModel):
 
 
 class ThermalArguments(MeshArguments):
+    verification: AnalysisVerification | None = None
     conductivity_w_mk: Positive
     temperatures: list[Temperature] = Field(min_length=1, max_length=32)
     heat_loads: list[NodalHeat] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="after")
     def referenced_regions(self) -> Self:
+        validate_refinement(self.size_mm, self.verification)
         names = {region.name for region in self.regions}
         if any(item.region not in names for item in self.temperatures) or any(
             item.region not in names for item in self.heat_loads
@@ -166,6 +223,7 @@ class TransientFlow(StrictModel):
 
 
 class FluidArguments(MeshSettings):
+    verification: AnalysisVerification | None = None
     size_mm: Positive
     regions: list[FluidBoundary] = Field(min_length=2)
     density_kg_m3: Positive
@@ -175,6 +233,11 @@ class FluidArguments(MeshSettings):
     initial_velocity_m_s: tuple[Finite, Finite, Finite] | None = None
     cfl_number: Positive = 50.0
     slope_limiter: Literal["NONE", "VENKATAKRISHNAN", "VAN_ALBADA_EDGE", "BARTH_JESPERSEN"] = "NONE"
+    spatial_order: Literal[1, 2] = Field(
+        default=2,
+        description="SU2 FDS upwind order: 1 disables MUSCL, 2 enables it. Never changed automatically.",
+    )
+    residual_target_log10: float = Field(default=-8, lt=0, allow_inf_nan=False)
     # Retained for requests created against the first straight-duct contract.
     inlet_velocity_m_s: tuple[Finite, Finite, Finite] | None = Field(
         default=None,
@@ -217,6 +280,7 @@ class FluidArguments(MeshSettings):
 
     @model_validator(mode="after")
     def inlet_outlet_regions(self) -> Self:
+        validate_refinement(self.size_mm, self.verification)
         names = [region.name.casefold() for region in self.regions]
         if len(names) != len(set(names)) or any(
             name in {"wall", "fluid", "body"} for name in names

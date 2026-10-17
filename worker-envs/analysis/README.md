@@ -6,8 +6,7 @@ Gmsh SDK has no Linux arm64 wheel; Apple Silicon runs this image through Docker'
 support. The supplemental Linux OpenCASCADE lock supports the required CI pipeline;
 its platform run is checked by CI rather than assumed from the macOS qualification.
 Qualification applies to these versions and the bounded cases in spec 28. Internal flow
-currently covers a single straight axis-aligned fluid volume with a prescribed uniform
-inlet, pressure outlet and no-slip walls. Other CFD models remain unsupported.
+covers one or more fluid volumes, named planar multi-ports/branches, laminar/SA/SST models and steady/dual-time transient flow with no-slip walls. See specs [28](../../docs/specifications/28-meshing-and-linear-analysis.md) and [29](../../docs/specifications/29-analysis-verification.md) for qualification and residual-versus-physical-adequacy boundaries. Other CFD models remain unsupported.
 
 ```sh
 uv pip install --python .venv/bin/python -r requirements-engineering.lock
@@ -43,3 +42,5 @@ upstream distribution notices when shipping images. meshio and NumPy carry their
 MIT/BSD notices.
 Celery/Kombu and the Redis client have their upstream BSD/MIT licenses; the pinned Redis
 7.2 server retains its BSD license. Additional physics models need new qualification.
+
+Optional `verification` on the existing analysis arguments runs an explicit mesh sequence; use the ordinary queued interface for long studies. Every level retains native evidence, and the finest mesh supplies the selected field artifact. Live solver polling renews the attempt lease between and during levels. The existing watchdog/memory/node/element budgets apply to each native run; the 256 MiB delivery limit applies to the complete study. Failed/cancelled studies publish no accepted partial solution. A numerical adequacy pass covers the declared spatial quantities and global checks only; transient time-step and turbulence wall-resolution qualification remain separate.

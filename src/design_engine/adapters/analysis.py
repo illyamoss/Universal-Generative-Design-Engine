@@ -3,12 +3,15 @@
 import json
 import logging
 import os
+import shutil
 import subprocess
 import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from design_engine.analysis_verification import assess_refinement, assess_solution
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +31,65 @@ class AnalysisCancelled(AnalysisFailure):
 def run(
     directory: Path, *, cancelled: Callable[[], bool] | None = None, job_id: str | None = None
 ) -> dict[str, Any]:
+    request = json.loads((directory / "request.json").read_text())
+    verification = request["arguments"].get("verification")
+    sizes = verification.get("mesh_sizes_mm") if verification else None
+    if not sizes:
+        report = _run_single(directory, cancelled=cancelled, job_id=job_id)
+        if request["name"] != "mesh.generate":
+            assess_solution(report)
+            (directory / "report.json").write_text(json.dumps(report, indent=2))
+        return report
+    reports = []
+    for index, size in enumerate(sizes):
+        if cancelled is not None and cancelled():
+            raise AnalysisCancelled("Refinement study cancelled or attempt superseded")
+        level = directory / "refinement" / f"level_{index:03}"
+        level.mkdir(parents=True)
+        shutil.copyfile(directory / "source.step", level / "source.step")
+        arguments = {
+            **request["arguments"],
+            "size_mm": size,
+            "verification": {**verification, "mesh_sizes_mm": None},
+        }
+        (level / "request.json").write_text(json.dumps({**request, "arguments": arguments}))
+        try:
+            report = _run_single(level, cancelled=cancelled, job_id=job_id)
+        except AnalysisCancelled:
+            raise
+        except AnalysisFailure as exc:
+            raise AnalysisFailure(f"Refinement level {index}: {exc}", exc.stage) from exc
+        reports.append(
+            {**report, "size_mm": size, "evidence_directory": str(level.relative_to(directory))}
+        )
+        if (
+            sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
+            > 256 * 1024 * 1024
+        ):
+            raise AnalysisFailure(
+                "Refinement evidence exceeds the 256 MiB delivery budget", "refinement"
+            )
+    # The selected result/mesh/solver deck always belong to the finest requested mesh.
+    for path in level.iterdir():
+        if path.is_file() and path.name not in {"source.step", "request.json"}:
+            shutil.copyfile(path, directory / path.name)
+    report = dict(reports[-1])
+    report["refinement"] = assess_refinement(reports, verification)
+    report["mesh_adequacy"] = report["refinement"]["status"]
+    assess_solution(report)
+    (directory / "report.json").write_text(json.dumps(report, indent=2))
+    return report
+
+
+def _run_single(
+    directory: Path, *, cancelled: Callable[[], bool] | None = None, job_id: str | None = None
+) -> dict[str, Any]:
     repository = Path(__file__).resolve().parents[3]
-    worker = repository / "worker-envs/analysis"
+    # Execute the exact script retained as evidence, even if a deployment updates
+    # the repository while a solver is running. It is immutable for this run.
+    worker = directory / "worker_source"
+    worker.mkdir()
+    shutil.copyfile(repository / "worker-envs/analysis/worker.py", worker / "worker.py")
     name = "ugde-analysis-" + uuid.uuid4().hex
     image = os.environ.get("UGDE_ANALYSIS_IMAGE", DEFAULT_IMAGE)
     command = [

@@ -147,7 +147,9 @@ class OperationDefinition:
                     "reference_case": "square duct; real SU2 checks for SA, SST, transient, branches and parallel channels",
                     "reference": "fully developed square-duct Darcy friction factor f_D Re = 56.91",
                     "pressure_drop_relative_tolerance": 0.4,
-                    "convergence_threshold_log10_pressure_residual": -8,
+                    "default_residual_target_log10": -8,
+                    "residual_scope": "all active pressure, velocity and turbulence equations",
+                    "branch_qualification": "explicit first-order residual convergence; coarse mass balance fails",
                     "native_tests": [
                         "tests/test_analysis.py::test_internal_duct_flow_matches_square_duct_pressure_drop",
                         "tests/test_analysis.py::test_internal_flow_turbulence_models",
@@ -169,6 +171,19 @@ class OperationDefinition:
                 },
                 execution_modes=["bounded_synchronous", "celery_redis_job"],
             )
+        if self.name.startswith("analysis."):
+            qualification["numerical_verification"] = {
+                "mesh_refinement": "explicit sequence of at least three decreasing mesh sizes",
+                "stability": "two successive comparisons of declared quantities within tolerances",
+                "checks": ["solver_convergence", "global_conservation", "mesh_stability"],
+                "single_mesh_adequacy": "not_evaluated",
+                "scope": "selected spatial quantities; no automatic design approval or temporal certification",
+                "native_tests": [
+                    "tests/test_analysis.py::test_production_refinement_preserves_evidence_and_checks_design_limits",
+                    "tests/test_analysis.py::test_production_cantilever_refinement_matches_beam_reference",
+                    "tests/test_analysis.py::test_fluid_refinement_retains_all_meshes_and_rejects_unstable_quantities",
+                ],
+            }
         return {
             "version": self.version,
             "effect": self.effect,

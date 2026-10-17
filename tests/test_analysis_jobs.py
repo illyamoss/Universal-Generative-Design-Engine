@@ -23,6 +23,16 @@ from design_engine.jobs import AnalysisJobs
 qualified_analysis = test_analysis.qualified_analysis
 
 
+def refinement_arguments(identity):
+    return {
+        **structural(identity),
+        "verification": {
+            "mesh_sizes_mm": [5, 3.5, 2.5],
+            "quantities": [{"name": "stress", "field": "STRESS", "unit": "Pa"}],
+        },
+    }
+
+
 def stored_job(tmp_path):
     engine, workspace, revision = start(tmp_path)
     payload = request(workspace, revision, "mesh.generate", arguments("placeholder")).model_dump(
@@ -239,12 +249,15 @@ def test_real_broker_worker_replay_and_duplicate_delivery(celery_worker):
     engine, workspace, revision, jobs, _, log = celery_worker
     made = box(engine, workspace, revision, "bar", [100, 10, 10])
     identity = made["outputs"]["bar"]["object_id"]
-    req = request(workspace, made["result_revision"], "analysis.structural", structural(identity))
+    req = request(
+        workspace, made["result_revision"], "analysis.structural", refinement_arguments(identity)
+    )
     job = jobs.submit(req)
     assert jobs.submit(req)["job_id"] == job["job_id"]
     done = terminal(jobs, workspace, job["job_id"])
     assert done["state"] == "succeeded", (done, log.read_text())
     assert done["result"]["source_revision"] == made["result_revision"]
+    assert done["result"]["outputs"]["result"]["measurements"]["solution_adequacy"] == "pass"
     queue.publish(jobs.broker_url, workspace, job["job_id"])
     time.sleep(0.5)
     assert jobs.store.get(workspace, job["job_id"])["attempts"] == 1
@@ -448,7 +461,7 @@ def test_original_async_simulation_alias_uses_real_mcp_and_queue(celery_worker, 
         workspace,
         made["result_revision"],
         "analysis.structural",
-        structural(made["outputs"]["bar"]["object_id"]),
+        refinement_arguments(made["outputs"]["bar"]["object_id"]),
     )
     monkeypatch.setenv("UGDE_BROKER_URL", jobs.broker_url)
     with TestClient(build_app(engine.root), base_url="http://127.0.0.1:8000") as client:
@@ -488,6 +501,7 @@ def test_original_async_simulation_alias_uses_real_mcp_and_queue(celery_worker, 
         job = posted.json()["result"]["structuredContent"]
         done = terminal(jobs, workspace, job["job_id"])
         assert done["state"] == "succeeded", (done, log.read_text())
+        assert done["result"]["outputs"]["result"]["measurements"]["mesh_adequacy"] == "pass"
         status = client.post(
             "/mcp/",
             headers=headers,
@@ -502,3 +516,22 @@ def test_original_async_simulation_alias_uses_real_mcp_and_queue(celery_worker, 
             },
         )
         assert status.json()["result"]["structuredContent"]["result"] == done["result"]
+
+
+def test_live_refinement_polling_renews_lease_but_stale_and_cancelled_attempts_do_not(tmp_path):
+    _, store, workspace, _, job = stored_job(tmp_path)
+    identity = job["job_id"]
+    token, _ = store.claim(workspace, identity)
+    expire(store, identity)
+    assert store.get(workspace, identity)["lease_expired"]
+    assert not store.stopped(workspace, identity, token)
+    assert not store.get(workspace, identity)["lease_expired"]
+    expire(store, identity)
+    new, _ = store.claim(workspace, identity)
+    before = store.get(workspace, identity)["updated_at"]
+    assert store.stopped(workspace, identity, token)
+    assert store.get(workspace, identity)["updated_at"] == before
+    store.cancel(workspace, identity)
+    before = store.get(workspace, identity)["updated_at"]
+    assert store.stopped(workspace, identity, new)
+    assert store.get(workspace, identity)["updated_at"] == before

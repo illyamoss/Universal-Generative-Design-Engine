@@ -132,7 +132,7 @@ jobs:
         run: |
           docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0 worker-envs/analysis
           docker pull redis:7.2@sha256:46f15cf64fdef63e483dcda99e74e3d51c017b1175547b6bb874152ee2391aad
-      - name: Required real meshing, reference physics, result views and queued lifecycle
+      - name: Required real meshing, refinement/adequacy, reference physics and queued lifecycle
         env:
           UGDE_OCC_PYTHON: .data/native-workers/opencascade/bin/python
           UGDE_REQUIRE_OCC: '1'

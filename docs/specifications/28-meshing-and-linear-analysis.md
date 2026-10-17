@@ -1,8 +1,9 @@
 # 28 — Solver meshes and linear engineering analysis
 
-Implementation contract v1. Extend the existing operation registry and immutable evidence
+Implementation contract v2. Extend the existing operation registry and immutable evidence
 publication with `mesh.generate`, `analysis.structural`, `analysis.thermal` and
-`analysis.fluid_internal`.
+`analysis.fluid_internal`. Optional mesh-refinement studies and scoped numerical adequacy
+evidence follow [29](29-analysis-verification.md).
 
 ## Qualified boundary
 
@@ -47,9 +48,10 @@ override, laminar startup begins at rest and turbulent startup uses the first in
 to initialize SU2's turbulence scale. Pressure, velocity and available SA/SST fields retain
 their native point values and SI units for inspection. Solver completion, residual
 convergence and engineering adequacy remain separate result states. A completed run that
-misses its configured residual target is
-reported as `not_converged`; one run does not establish mesh adequacy or validate a
-production design.
+misses its configured residual target is reported as `not_converged`; all active equation
+residuals are retained. `spatial_order` explicitly selects first/second-order FDS (default
+second); the solver never silently changes accuracy. One run does not establish mesh
+adequacy or validate a production design.
 
 The implementation does not impose a straight-passage, single-volume, single-inlet,
 single-outlet or axis-alignment restriction. Boundary ports must be planar CAD faces, and
@@ -155,8 +157,12 @@ outage/retry, queued/running cancellation, stale publication and abrupt worker l
 restart tests deliberately advance the bounded lease before replaying broker delivery.
 Real SU2 worker tests pass the straight-duct pressure-drop reference, retain SA/SST fields,
 complete laminar and SST transient steps, execute an angled branch with outward flow while
-reporting its residual as not converged, and solve parallel disconnected channels. The full
-local suite passed 419 tests with native analysis, OpenVDB, rendering and Redis job checks
-required.
+reporting its second-order residual as not converged, and solve parallel disconnected
+channels. The explicitly requested first-order branch configuration now reaches the
+unchanged all-equation −8 target, but its coarse mesh fails the added native mass-balance
+check and is rejected as numerically inadequate. The earlier full local suite passed
+419 tests with native analysis, OpenVDB, rendering and Redis job checks required. New
+refinement, balance, recovery and branch qualification is recorded in
+[29](29-analysis-verification.md).
 The Linux CI pipeline is configured as a required native qualification job; its remote
 result is not implied by local tests.

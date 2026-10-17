@@ -117,8 +117,13 @@ and parallel passages, laminar/SA/SST models and steady/transient modes. Revisio
 fields, SI units, signed mesh-quality checks and native input/output packages are retained.
 Axial-bar, heated-bar, bending and straight-duct references qualify numerical results;
 branching, turbulence and transient fixtures exercise the real libraries and report
-convergence separately. One run does not establish mesh adequacy or design approval. See
-[28](docs/specifications/28-meshing-and-linear-analysis.md).
+convergence separately. One run does not establish mesh adequacy or design approval.
+Optional verification studies run at least three explicitly requested mesh sizes, retain
+all native inputs/results and assess selected-quantity stability, convergence and
+conservation. Design limits are checked separately. The coarse angled branch converges
+with explicitly requested first-order FDS but fails mass balance, so it is not reported
+as adequate. See [analysis](docs/specifications/28-meshing-and-linear-analysis.md) and
+[verification](docs/specifications/29-analysis-verification.md).
 
 Celery/Redis analysis jobs support submission, status, cancellation, bounded retry and
 worker-restart recovery with atomic evidence publication. Use `engine_submit_analysis`

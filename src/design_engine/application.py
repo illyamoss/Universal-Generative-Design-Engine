@@ -708,8 +708,8 @@ class Engine:
                 result["error"] = error
                 (temporary / "failure.json").write_text(json.dumps(error), encoding="utf-8")
                 files = [
-                    (path.name, path, "diagnostic")
-                    for path in temporary.iterdir()
+                    (path.relative_to(temporary).as_posix(), path, "diagnostic")
+                    for path in temporary.rglob("*")
                     if path.name
                     in {
                         "failure.json",
@@ -728,7 +728,14 @@ class Engine:
                     "status": "failed",
                     "scope": "diagnostics only; no accepted partial solution",
                 }
-                _, package = build_package(temporary, manifest, document, files)
+                try:
+                    _, package = build_package(temporary, manifest, document, files)
+                except ValueError as exc:
+                    raise EngineError("resource_limit", str(exc), operation.id) from exc
+                except OSError as exc:
+                    raise EngineError(
+                        "backend_failure", "Could not package analysis diagnostics", operation.id
+                    ) from exc
                 return self._commit_evidence(
                     request.workspace_id,
                     request.source_revision,
@@ -762,8 +769,8 @@ class Engine:
                     "backend_failure", "Analysis returned incomplete evidence artifacts"
                 )
             files = [
-                (path.name, path, "analysis_input_or_evidence")
-                for path in sorted(temporary.iterdir())
+                (path.relative_to(temporary).as_posix(), path, "analysis_input_or_evidence")
+                for path in sorted(temporary.rglob("*"))
                 if path.is_file() and path.name != "mesh_raw.inp"
             ]
             manifest = {

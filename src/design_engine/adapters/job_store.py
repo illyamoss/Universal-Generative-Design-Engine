@@ -126,6 +126,14 @@ class JobStore:
 
     def stopped(self, workspace: str, identity: str, token: str) -> bool:
         with self.connect() as connection:
+            # Live solver polling renews ownership during a multi-mesh study. A dead
+            # worker cannot renew; cancellation and superseded tokens never renew.
+            now = time.time()
+            connection.execute(
+                "UPDATE analysis_jobs SET updated_at=? WHERE workspace_id=? AND id=? "
+                "AND state='running' AND token=? AND updated_at<?",
+                (now, workspace, identity, token, now - 15),
+            )
             row = connection.execute(
                 "SELECT state,token FROM analysis_jobs WHERE workspace_id=? AND id=?",
                 (workspace, identity),

@@ -13,6 +13,85 @@ import meshio
 import numpy as np
 
 
+def balance_evidence(values, unit, verification):
+    values = np.asarray(values, dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError("Nonfinite conservation data")
+    net = np.atleast_1d(values.sum(axis=0))
+    absolute = float(np.linalg.norm(net))
+    scale = 0.5 * float(np.linalg.norm(np.abs(values).sum(axis=0)))
+    if not math.isfinite(absolute) or not math.isfinite(scale):
+        raise ValueError("Conservation totals exceed numeric range")
+    relative = absolute / scale if scale else 0.0
+    relative_tolerance = verification.get("balance_relative_tolerance", 0.01)
+    absolute_tolerance = verification.get("balance_absolute_tolerances", {}).get(
+        unit, {"N": 1e-10, "N·m": 1e-10, "W": 1e-10, "kg/s": 1e-12}[unit]
+    )
+    return {
+        "status": "pass" if absolute <= absolute_tolerance + relative_tolerance * scale else "fail",
+        "net": net.tolist(),
+        "unit": unit,
+        "absolute_imbalance": absolute,
+        "relative_imbalance": relative,
+        "scale": scale,
+        "scale_definition": "half the norm of componentwise sums of absolute contributions",
+        "relative_tolerance": relative_tolerance,
+        "absolute_tolerance": absolute_tolerance,
+    }
+
+
+def quantity_evidence(fields, summaries, verification):
+    quantities = {}
+    checks = {}
+    for definition in verification.get("quantities", []):
+        field = definition["field"]
+        if field not in fields or summaries[field]["unit"] != definition["unit"]:
+            raise ValueError(
+                f"Quantity {definition['name']} requires an available field and matching unit"
+            )
+        array = np.asarray(fields[field])
+        array = array.reshape(len(array), -1)
+        component = definition["component"]
+        if component == "magnitude":
+            if array.shape[1] not in {1, 3}:
+                raise ValueError(
+                    "Magnitude requires a scalar/vector, not an unqualified tensor invariant"
+                )
+            values = np.linalg.norm(array, axis=1)
+        elif component < array.shape[1]:
+            values = array[:, component]
+        else:
+            raise ValueError(f"Quantity {definition['name']} component is out of range")
+        value = float(values.min() if definition["reduction"] == "minimum" else values.max())
+        if not math.isfinite(value):
+            raise ValueError("Verification quantity must be finite")
+        quantities[definition["name"]] = {"value": value, "definition": definition}
+        lower, upper = definition.get("minimum"), definition.get("maximum")
+        if lower is not None or upper is not None:
+            checks[definition["name"]] = {
+                "status": "pass"
+                if (lower is None or value >= lower) and (upper is None or value <= upper)
+                else "fail",
+                "value": value,
+                "minimum": lower,
+                "maximum": upper,
+                "unit": definition["unit"],
+            }
+    status = (
+        "fail"
+        if any(check["status"] == "fail" for check in checks.values())
+        else "pass"
+        if checks
+        else "not_evaluated"
+    )
+    return {
+        "quantities": quantities,
+        "requirement_checks": checks,
+        "requirement_satisfaction": status,
+        "requirement_scope": "Only the explicitly supplied quantity limits",
+    }
+
+
 def mesh_geometry(arguments, fluid=False):
     gmsh.initialize()
     try:
@@ -326,6 +405,11 @@ def solve_fluid(arguments):
         )
     velocity_init = ", ".join(f"{component:.16g}" for component in initial_velocity)
     markers = ["wall", *(region["name"] for region in inlets + outlets)]
+    residual_fields = ["RMS_PRESSURE", "RMS_VELOCITY-X", "RMS_VELOCITY-Y", "RMS_VELOCITY-Z"]
+    residual_fields += {"SA": ["RMS_NU_TILDE"], "SST": ["RMS_TKE", "RMS_DISSIPATION"]}.get(
+        turbulence_model, []
+    )
+    target = arguments.get("residual_target_log10", -8)
     configuration = [
         f"SOLVER= {solver}",
         "MATH_PROBLEM= DIRECT",
@@ -345,13 +429,15 @@ def solve_fluid(arguments):
         "NUM_METHOD_GRAD= GREEN_GAUSS",
         "CONV_NUM_METHOD_FLOW= FDS",
         f"CFL_NUMBER= {arguments['cfl_number']:.16g}",
-        "CONV_FIELD= RMS_PRESSURE",
-        "CONV_RESIDUAL_MINVAL= -8",
+        f"CONV_FIELD= ( {', '.join(residual_fields)} )",
+        f"CONV_RESIDUAL_MINVAL= {target:.16g}",
         "CONV_STARTITER= 10",
-        "HISTORY_OUTPUT= ( TIME_ITER, INNER_ITER, RMS_PRESSURE )"
+        "HISTORY_OUTPUT= ( TIME_ITER, INNER_ITER, RMS_RES, FLOW_COEFF_SURF )"
         if transient
-        else "HISTORY_OUTPUT= ( ITER, RMS_PRESSURE )",
-        "MUSCL_FLOW= YES",
+        else "HISTORY_OUTPUT= ( ITER, RMS_RES, FLOW_COEFF_SURF )",
+        f"MARKER_ANALYZE= ( {', '.join(region['name'] for region in inlets + outlets)} )",
+        "MARKER_ANALYZE_AVERAGE= AREA",
+        f"MUSCL_FLOW= {'YES' if arguments.get('spatial_order', 2) == 2 else 'NO'}",
         f"SLOPE_LIMITER_FLOW= {arguments['slope_limiter']}",
         "MESH_FILENAME= mesh.su2",
         "MESH_FORMAT= SU2",
@@ -436,6 +522,58 @@ def solve_fluid(arguments):
     if not math.isfinite(residual):
         raise ValueError("SU2 returned a nonfinite pressure residual")
     transient = arguments.get("transient")
+    residual_columns = [name for name in history[-1] if name.strip().strip('"').startswith("rms[")]
+    if len(residual_columns) != len(residual_fields):
+        raise ValueError("SU2 did not report all configured equation residuals")
+    step_rows = {}
+    for row in history:
+        step = next(
+            (
+                value
+                for key, value in row.items()
+                if key.strip().strip('"').casefold() == "time_iter"
+            ),
+            "steady",
+        )
+        step_rows[step] = row
+    step_residuals = [
+        {name.strip().strip('"'): float(row[name]) for name in residual_columns}
+        for row in step_rows.values()
+    ]
+    if any(not math.isfinite(value) for row in step_residuals for value in row.values()):
+        raise ValueError("SU2 returned nonfinite equation residuals")
+    residual_converged = all(value <= target for row in step_residuals for value in row.values())
+    verification = arguments.get("verification") or {}
+    step_balances = []
+    for row in step_rows.values():
+        massflows = {}
+        for region in inlets + outlets:
+            key = next(
+                (key for key in row if key.strip().strip('"') == f"Avg_Massflow({region['name']})"),
+                None,
+            )
+            if key is None:
+                raise ValueError(f"SU2 did not report mass flow on {region['name']}")
+            massflows[region["name"]] = float(row[key])
+        balance = balance_evidence(list(massflows.values()), "kg/s", verification)
+        # SU2's native marker normal points inward; positive means inflow.
+        directions = all(massflows[region["name"]] > 0 for region in inlets) and all(
+            massflows[region["name"]] < 0 for region in outlets
+        )
+        balance.update(
+            port_mass_flow_kg_s=massflows, port_directions="pass" if directions else "fail"
+        )
+        if not directions:
+            balance["status"] = "fail"
+        step_balances.append(balance)
+    conservation = {
+        **step_balances[-1],
+        "method": "SU2 native marker mass-flow integration; positive into domain",
+    }
+    conservation["status"] = (
+        "pass" if all(item["status"] == "pass" for item in step_balances) else "fail"
+    )
+    conservation["physical_step_balances"] = step_balances if transient else None
     time_steps_completed = None
     if transient:
         time_key = next(
@@ -500,11 +638,16 @@ def solve_fluid(arguments):
             "time_domain_completed"
             if transient
             else "converged"
-            if residual <= -8
+            if residual_converged
             else "not_converged"
         ),
         "iterations": len(history),
         "final_log10_pressure_residual": residual,
+        "residual_convergence": "converged" if residual_converged else "not_converged",
+        "residual_target_log10": target,
+        "spatial_order": arguments.get("spatial_order", 2),
+        "step_final_log10_residuals": step_residuals,
+        "conservation": conservation,
         "flow_regime": "transient" if transient else "steady",
         "turbulence_model": arguments["turbulence_model"],
         "time_steps_completed": time_steps_completed,
@@ -513,6 +656,7 @@ def solve_fluid(arguments):
         ),
         "fields": fields,
         "field_recovery": "SU2 finite-volume solution at mesh points",
+        **quantity_evidence(output.point_data, fields, verification),
     }
 
 
@@ -635,11 +779,32 @@ def main():
                 }
             result.update(
                 solver_completion="completed",
+                convergence="converged",
+                convergence_method="CalculiX completed the supported linear static/steady step",
                 fields=summary,
                 region_nodal_load_sums=regions,
                 nodal_load_convention="equal shares of declared total; not surface traction",
                 field_recovery="CalculiX nodal extrapolation/averaging; native integration-point results retained in analysis.dat",
             )
+            balance_field = "FORC" if structural else "RFL"
+            if balance_field not in fields:
+                raise ValueError("CalculiX did not return the required conservation field")
+            verification = request["arguments"].get("verification") or {}
+            result["conservation"] = balance_evidence(
+                fields[balance_field], units[balance_field], verification
+            )
+            result["conservation"]["method"] = (
+                "Global sum of CalculiX nodal force/heat-flow outputs"
+            )
+            if structural:
+                moment = balance_evidence(
+                    np.cross(mesh.points, fields["FORC"]), "N·m", verification
+                )
+                result["conservation"]["moment_balance"] = moment
+                if moment["status"] == "fail":
+                    result["conservation"]["status"] = "fail"
+
+            result.update(quantity_evidence(fields, summary, verification))
         else:
             result["solver_completion"] = "not_run"
         manifest = {
@@ -662,6 +827,9 @@ def main():
         Path("os-packages.txt").write_text(os_packages)
         manifest["os_packages_sha256"] = hashlib.sha256(os_packages.encode()).hexdigest()
         Path("runtime.json").write_text(json.dumps(manifest, indent=2))
+        result["runtime_identity"] = hashlib.sha256(
+            json.dumps(manifest, sort_keys=True).encode()
+        ).hexdigest()
         Path("report.json").write_text(json.dumps(result, indent=2))
         print(json.dumps({"status": "succeeded", **result}))
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:

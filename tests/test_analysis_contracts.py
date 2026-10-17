@@ -176,3 +176,30 @@ def test_analysis_request_registers_internal_fluid_operation() -> None:
     capability = OPERATIONS[("analysis.fluid_internal", 1)].capability()
     assert capability["status"] == "verified"
     assert "branching and parallel passages" in capability["qualified_scope"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"quantities": [{"name": "q", "field": "DISP", "unit": "m", "component": -1}]},
+        {"quantities": [{"name": "q", "field": "DISP", "unit": "m", "minimum": 2, "maximum": 1}]},
+        {"balance_absolute_tolerances": {"mm": 1}},
+        {"balance_absolute_tolerances": {"N": -1}},
+        {"balance_relative_tolerance": float("nan")},
+    ],
+)
+def test_verification_rejects_inconsistent_units_limits_and_nonfinite_values(change):
+    from design_engine.analysis_contracts import AnalysisVerification
+
+    valid = {"quantities": [{"name": "q", "field": "DISP", "unit": "m"}]}
+    with pytest.raises(ValidationError):
+        AnalysisVerification.model_validate({**valid, **change})
+
+
+def test_capability_discovery_advertises_verification_scope_and_typed_inputs():
+    capability = OPERATIONS[("analysis.structural", 1)].capability()
+    assert capability["numerical_verification"]["single_mesh_adequacy"] == "not_evaluated"
+    definitions = capability["input_schema"]["$defs"]
+    assert {"mesh_sizes_mm", "quantities", "balance_absolute_tolerances"} <= definitions[
+        "AnalysisVerification"
+    ]["properties"].keys()

@@ -541,6 +541,21 @@ def test_branched_internal_flow_supports_multiple_ports(tmp_path):
             "pressure_pa": 0,
         },
     ]
+    baseline = engine.analyze(
+        request(
+            workspace,
+            fused["result_revision"],
+            "analysis.fluid_internal",
+            args,
+            key="branch-baseline",
+        )
+    )
+    assert baseline["status"] == "succeeded", baseline
+    baseline_evidence = baseline["outputs"]["result"]["measurements"]
+    assert baseline_evidence["convergence"] == "not_converged"
+    # Explicit first-order FDS is a requested scheme, never a silent fallback.
+    args["spatial_order"] = 1
+    args["maximum_iterations"] = 2500
     result = engine.analyze(
         request(workspace, fused["result_revision"], "analysis.fluid_internal", args, key="branch")
     )
@@ -549,7 +564,18 @@ def test_branched_internal_flow_supports_multiple_ports(tmp_path):
     output = result["outputs"]["result"]
     evidence = output["measurements"]
     assert evidence["solver_completion"] == "completed"
-    assert evidence["convergence"] == "not_converged"
+    assert evidence["convergence"] == "converged"
+    assert evidence["final_log10_pressure_residual"] <= -8
+    assert (
+        evidence["final_log10_pressure_residual"]
+        < baseline_evidence["final_log10_pressure_residual"]
+    )
+    assert all(value <= -8 for value in evidence["step_final_log10_residuals"][0].values())
+    # This intentionally coarse branch is not physically adequate despite residual convergence.
+    assert evidence["conservation"]["status"] == "fail"
+    assert evidence["conservation"]["relative_imbalance"] > 0.01
+    assert evidence["solution_adequacy"] == "fail"
+    assert evidence["spatial_order"] == 1
     assert {"inlet", "outlet_main", "outlet_branch", "wall"} <= evidence["mesh"]["regions"].keys()
     assert evidence["fields"]["Velocity"]["unit"] == "m/s"
     import pyvista as pv
@@ -566,8 +592,25 @@ def test_branched_internal_flow_supports_multiple_ports(tmp_path):
     # Positive normal velocity at the angled outlet confirms flow reaches its port.
     assert float((grid.point_data["Velocity"][branch_port] @ branch_normal).mean()) > 0
     assert np.linalg.norm(grid.point_data["Velocity"], axis=1).max() < 5
+    # Independently integrate the exported nodal velocity with VTK on the three
+    # known port surfaces. SU2's native marker convention is positive inward.
+    surface = grid.extract_surface(algorithm="dataset_surface")
+    centers = surface.cell_centers().points
+    for name, normal, point in [
+        ("inlet", np.array([-1, 0, 0]), np.array([0, 0, 0])),
+        ("outlet_main", np.array([1, 0, 0]), np.array([0.1, 0, 0])),
+        ("outlet_branch", branch_normal, branch_point),
+    ]:
+        selected = np.isclose(centers @ normal, point @ normal, atol=1e-8, rtol=0)
+        assert selected.any()
+        integrated = surface.extract_cells(selected).integrate_data()
+        outward = float(integrated.point_data["Velocity"][0] @ normal)
+        assert evidence["conservation"]["port_mass_flow_kg_s"][name] == pytest.approx(
+            -outward, rel=2e-5
+        )
     configuration = engine.artifact(workspace, output["input_artifact_id"]).read_text()
     assert "outlet_main" in configuration and "outlet_branch" in configuration
+    assert "MUSCL_FLOW= NO" in configuration
 
 
 @pytest.mark.usefixtures("native_python", "qualified_analysis")
@@ -817,3 +860,210 @@ def test_prescribed_nodal_heat_balances_the_fixed_temperature_boundary(tmp_path)
     assert evidence["region_nodal_load_sums"]["left"]["RFL"][0] == pytest.approx(-2, rel=1e-5)
     assert evidence["region_nodal_load_sums"]["right"]["RFL"][0] == pytest.approx(2, rel=1e-5)
     assert evidence["fields"]["NDTEMP"]["maximum"][0] > 300
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+@pytest.mark.parametrize("mode", ["structural", "thermal"])
+def test_production_refinement_preserves_evidence_and_checks_design_limits(tmp_path, mode):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "bar", [100, 10, 10])
+    identity = made["outputs"]["bar"]["object_id"]
+    args = structural(identity) if mode == "structural" else thermal(identity)
+    quantity = (
+        {
+            "name": "axial_stress",
+            "field": "STRESS",
+            "component": 0,
+            "unit": "Pa",
+            "minimum": 199e6,
+            "maximum": 201e6,
+        }
+        if mode == "structural"
+        else {
+            "name": "hot_end",
+            "field": "NDTEMP",
+            "component": 0,
+            "unit": "K",
+            "minimum": 399.9,
+            "maximum": 400.1,
+        }
+    )
+    args["verification"] = {"mesh_sizes_mm": [5, 3.5, 2.5], "quantities": [quantity]}
+    req = request(workspace, made["result_revision"], "analysis." + mode, args)
+    with TestClient(build_app(tmp_path)) as client:
+        response = client.post("/api/analyze", json=req.model_dump(mode="json"))
+        assert response.status_code == 200
+        result = response.json()
+    assert result["status"] == "succeeded", result
+    assert engine.analyze(req) == result
+    assert engine.workspace(workspace)["main_revision"] == made["result_revision"]
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    assert evidence["mesh_adequacy"] == evidence["solution_adequacy"] == "pass", evidence
+    assert evidence["requirement_satisfaction"] == "pass"
+    assert evidence["conservation"]["status"] == "pass"
+    assert len(evidence["refinement"]["levels"]) == 3
+    counts = [level["mesh"]["element_count"] for level in evidence["refinement"]["levels"]]
+    assert counts[0] < counts[1] < counts[2]
+    expected = 200e6 if mode == "structural" else 400
+    assert evidence["quantities"][quantity["name"]]["value"] == pytest.approx(expected, rel=3e-5)
+    with zipfile.ZipFile(engine.artifact(workspace, output["package_artifact_id"])) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["source_revision"] == made["result_revision"]
+        for index, size in enumerate([5, 3.5, 2.5]):
+            prefix = f"refinement/level_{index:03}/"
+            assert {
+                prefix + name
+                for name in [
+                    "request.json",
+                    "source.step",
+                    "mesh.msh",
+                    "results.vtu",
+                    "solver.log",
+                    "report.json",
+                    "runtime.json",
+                ]
+            } <= set(archive.namelist())
+            assert json.loads(archive.read(prefix + "request.json"))["arguments"]["size_mm"] == size
+        for index in range(3):
+            prefix = f"refinement/level_{index:03}/"
+            runtime = json.loads(archive.read(prefix + "runtime.json"))
+            assert (
+                runtime["worker_sha256"]
+                == hashlib.sha256(archive.read(prefix + "worker_source/worker.py")).hexdigest()
+            )
+        assert archive.read("results.vtu") == archive.read("refinement/level_002/results.vtu")
+        for item in manifest["files"]:
+            assert hashlib.sha256(archive.read(item["path"])).hexdigest() == item["sha256"]
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_single_run_reports_real_balance_and_failing_design_limit_without_approval(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "bar", [100, 10, 10])
+    args = structural(made["outputs"]["bar"]["object_id"])
+    args["verification"] = {
+        "quantities": [{"name": "allowable", "field": "STRESS", "unit": "Pa", "maximum": 190e6}]
+    }
+    result = engine.analyze(
+        request(workspace, made["result_revision"], "analysis.structural", args)
+    )
+    assert result["status"] == "succeeded", result
+    evidence = result["outputs"]["result"]["measurements"]
+    assert evidence["conservation"]["status"] == "pass"
+    assert evidence["requirement_satisfaction"] == "fail"
+    assert evidence["mesh_adequacy"] == evidence["solution_adequacy"] == "not_evaluated"
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_production_cantilever_refinement_matches_beam_reference(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "beam", [100, 10, 10])
+    args = structural(made["outputs"]["beam"]["object_id"], 10)
+    args.update(
+        poisson_ratio=0.3,
+        displacements=[{"region": "left", "values_mm": [0, 0, 0]}],
+        forces=[{"region": "right", "total_n": [0, 0, -10]}],
+    )
+    args["verification"] = {
+        "mesh_sizes_mm": [10, 5, 2.5, 1.25],
+        "quantities": [
+            {
+                "name": "tip_z",
+                "field": "DISP",
+                "component": 2,
+                "reduction": "minimum",
+                "unit": "m",
+                "relative_tolerance": 0.02,
+            }
+        ],
+    }
+    result = engine.analyze(
+        request(workspace, made["result_revision"], "analysis.structural", args)
+    )
+    assert result["status"] == "succeeded", result
+    evidence = result["outputs"]["result"]["measurements"]
+    assert evidence["mesh_adequacy"] == evidence["solution_adequacy"] == "pass", evidence
+    reference = 10 * 0.1**3 / (3 * 200e9 * (0.01 * 0.01**3 / 12))
+    assert -evidence["quantities"]["tip_z"]["value"] == pytest.approx(reference, rel=0.05)
+    assert evidence["conservation"]["moment_balance"]["status"] == "pass"
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_native_refinement_failure_publishes_diagnostics_without_partial_solution(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "bar", [100, 10, 10])
+    args = structural(made["outputs"]["bar"]["object_id"])
+    args["verification"] = {
+        "mesh_sizes_mm": [5, 2.5, 0.5],
+        "quantities": [{"name": "stress", "field": "STRESS", "unit": "Pa"}],
+    }
+    result = engine.analyze(
+        request(workspace, made["result_revision"], "analysis.structural", args)
+    )
+    assert result["status"] == "failed", result
+    assert "Refinement level 2" in result["error"]["message"]
+    output = result["outputs"]["result"]
+    assert "result_artifact_id" not in output
+    assert engine.workspace(workspace)["main_revision"] == made["result_revision"]
+    with zipfile.ZipFile(engine.artifact(workspace, output["diagnostic_artifact_id"])) as archive:
+        assert "refinement/level_000/solver.log" in archive.namelist()
+        assert not any(
+            name.endswith(("results.vtu", "analysis.frd")) for name in archive.namelist()
+        )
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_fluid_refinement_retains_all_meshes_and_rejects_unstable_quantities(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    args = internal_fluid(made["outputs"]["duct"]["object_id"], 5)
+    args.update(spatial_order=1, cfl_number=5, maximum_iterations=2500)
+    args["verification"] = {
+        "mesh_sizes_mm": [5, 4, 3],
+        "quantities": [
+            {"name": "pressure_peak", "field": "Pressure", "unit": "Pa", "relative_tolerance": 1e-6}
+        ],
+    }
+    result = engine.analyze(
+        request(workspace, made["result_revision"], "analysis.fluid_internal", args)
+    )
+    assert result["status"] == "succeeded", result
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    assert evidence["mesh_adequacy"] == evidence["solution_adequacy"] == "fail", evidence
+    assert len(evidence["refinement"]["levels"]) == 3
+    assert evidence["quantities"]["pressure_peak"]["value"] > 0
+    assert any(
+        item["quantities"]["pressure_peak"]["status"] == "fail"
+        for item in evidence["refinement"]["comparisons"]
+    )
+    with zipfile.ZipFile(engine.artifact(workspace, output["package_artifact_id"])) as package:
+        for index in range(3):
+            prefix = f"refinement/level_{index:03}/"
+            assert {
+                prefix + name for name in ["analysis.cfg", "mesh.su2", "history.csv", "report.json"]
+            } <= set(package.namelist())
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+@pytest.mark.parametrize(
+    "quantity",
+    [
+        {"field": "STRESS", "unit": "MPa"},
+        {"field": "DISP", "unit": "m", "component": 3},
+        {"field": "STRESS", "unit": "Pa", "component": "magnitude"},
+    ],
+)
+def test_invalid_verification_field_semantics_never_publish_solution(tmp_path, quantity):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "bar", [100, 10, 10])
+    args = structural(made["outputs"]["bar"]["object_id"])
+    args["verification"] = {"quantities": [{"name": "invalid", **quantity}]}
+    result = engine.analyze(
+        request(workspace, made["result_revision"], "analysis.structural", args)
+    )
+    assert result["status"] == "failed", result
+    assert "result_artifact_id" not in result["outputs"]["result"]
+    assert "diagnostic_artifact_id" in result["outputs"]["result"]
+    assert engine.workspace(workspace)["main_revision"] == made["result_revision"]
