@@ -72,6 +72,18 @@ class SnapshotArguments(InspectionScene):
         return self
 
 
+class ResultSnapshotArguments(SnapshotArguments):
+    analysis_execution_id: str
+    field: Literal["DISP", "STRESS", "TOSTRAIN", "FORC", "NDTEMP", "FLUX", "RFL", "ERROR"]
+    component: int = Field(default=0, ge=0, le=5)
+
+    @model_validator(mode="after")
+    def single_analyzed_object(self) -> Self:
+        if len(self.object_ids) != 1:
+            raise ValueError("Result snapshots require exactly one analyzed object")
+        return self
+
+
 class ClearanceArguments(StrictModel):
     target_id: str = Field(min_length=1)
     tool_id: str = Field(min_length=1)
@@ -96,6 +108,7 @@ class InspectionOperation(StrictModel):
         "inspection.assembly_interference",
         "inspection.section",
         "inspection.snapshot",
+        "inspection.result_snapshot",
     ]
     version: Literal[1] = 1
     arguments: dict[str, object]

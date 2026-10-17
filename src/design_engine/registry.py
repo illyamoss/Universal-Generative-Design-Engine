@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from design_engine.analysis_contracts import MeshArguments, StructuralArguments, ThermalArguments
 from design_engine.assembly_contracts import ConfigureAssemblyArguments, DefineAssemblyArguments
 from design_engine.cad_contracts import (
     CadChamferArguments,
@@ -51,6 +52,7 @@ from design_engine.import_contracts import CadImportArguments
 from design_engine.inspection_contracts import (
     AssemblyInterferenceArguments,
     ClearanceArguments,
+    ResultSnapshotArguments,
     SectionArguments,
     SnapshotArguments,
 )
@@ -111,6 +113,22 @@ class OperationDefinition:
                         status="unverified",
                         reason="Delivery writer dependencies differ from the qualified lock",
                     )
+        if self.backend in {"gmsh", "calculix"}:
+            qualification["qualified_scope"] = (
+                "single CAD solid; tetra10; isotropic static elasticity with a fully prescribed boundary face or steady conduction"
+            )
+            qualification["runtime"] = {
+                "image": "ugde-analysis:gmsh4.15.2-ccx2.21",
+                "platform": "linux/amd64",
+                "gmsh": "4.15.2",
+                "calculix": "2.21",
+                "availability": "checked at execution",
+                "maximum_elements": 100000,
+                "maximum_nodes": 250000,
+                "native_timeout_seconds": 180,
+                "memory_mib": 2048,
+            }
+            qualification["execution_modes"] = ["bounded_synchronous", "celery_redis_job"]
         return {
             "version": self.version,
             "effect": self.effect,
@@ -151,6 +169,38 @@ CAD_CREATIONS = {"geometry.cad_cone", "geometry.cad_torus", "geometry.cad_sweep"
 
 
 OPERATIONS = {
+    ("inspection.result_snapshot", 1): OperationDefinition(
+        "inspection.result_snapshot",
+        1,
+        ResultSnapshotArguments,
+        backend="pyvista",
+        representation="analysis_evidence",
+        effect="derive",
+    ),
+    ("mesh.generate", 1): OperationDefinition(
+        "mesh.generate",
+        1,
+        MeshArguments,
+        backend="gmsh",
+        representation="analysis_evidence",
+        effect="derive",
+    ),
+    ("analysis.structural", 1): OperationDefinition(
+        "analysis.structural",
+        1,
+        StructuralArguments,
+        backend="calculix",
+        representation="analysis_evidence",
+        effect="derive",
+    ),
+    ("analysis.thermal", 1): OperationDefinition(
+        "analysis.thermal",
+        1,
+        ThermalArguments,
+        backend="calculix",
+        representation="analysis_evidence",
+        effect="derive",
+    ),
     ("manufacturing.check", 1): OperationDefinition(
         "manufacturing.check",
         1,

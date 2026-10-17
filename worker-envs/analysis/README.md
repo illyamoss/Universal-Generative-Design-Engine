@@ -1,0 +1,42 @@
+# Qualified analysis worker
+
+The application stays in the repository `.venv`. This isolated Linux/amd64 worker uses
+Gmsh 4.15.2, CalculiX 2.21, meshio 5.3.5 and NumPy 2.2.6 under Python 3.12. The pinned
+Gmsh SDK has no Linux arm64 wheel; Apple Silicon runs this image through Docker's amd64
+support. The supplemental Linux OpenCASCADE lock supports the required CI pipeline;
+its platform run is checked by CI rather than assumed from the macOS qualification.
+Qualification applies to these versions and the bounded cases in spec 28.
+
+```sh
+uv pip install --python .venv/bin/python -r requirements-engineering.lock
+docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21 worker-envs/analysis
+UGDE_REQUIRE_OCC=1 UGDE_REQUIRE_ANALYSIS=1 .venv/bin/pytest -q tests/test_analysis.py
+```
+
+`os-packages-amd64.lock` pins every Debian package; the Python lock has hashes. Retained
+runtime evidence includes actual versions, OS inventory and worker/source checksums.
+Requalify updates deliberately. Native work runs offline with resource limits and an
+independent 180-second container watchdog. No system Python installation is modified.
+
+For queued analysis, run the specified broker and worker on the same host/data directory:
+
+```sh
+docker run --name ugde-redis -p 127.0.0.1:6379:6379 -v ugde-redis:/data \
+  redis:7.2@sha256:46f15cf64fdef63e483dcda99e74e3d51c017b1175547b6bb874152ee2391aad \
+  redis-server --appendonly yes
+UGDE_DATA_DIR=.data UGDE_BROKER_URL=redis://127.0.0.1:6379/0 \
+  .venv/bin/celery -A design_engine.workers.analysis_tasks:app worker \
+  --pool=solo --concurrency=1 --queues=analysis
+```
+
+Use the same `UGDE_DATA_DIR`/`UGDE_BROKER_URL` for the API. Redis is loopback-only in this
+local deployment. SQLite retains durable job state/results; Celery handles delivery.
+Submission/status/cancel/retry use `/api/jobs` or their MCP aliases. `/api/analyze` remains
+a bounded synchronous convenience. Three attempts, late acknowledgments and attempt
+leases prevent duplicate/stale publication. Cancellation polls at 250 ms; container cleanup
+and publication guards enforce it. These jobs currently cover analysis only.
+
+Gmsh and CalculiX are GPL programs in this separate worker; retain their distribution
+notices when shipping images. meshio and NumPy carry their upstream MIT/BSD notices.
+Celery/Kombu and the Redis client have their upstream BSD/MIT licenses; the pinned Redis
+7.2 server retains its BSD license. Additional physics models need new qualification.

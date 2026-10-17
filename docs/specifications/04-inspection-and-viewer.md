@@ -1,6 +1,6 @@
 # 04 — Engineering inspection and viewer contract
 
-Status: implementation contract v2. The Three.js viewer displays current geometry with complete-scene loading, runtime response validation and resource cleanup verified by logic and Chromium tests. Revision-pinned PyVista sections/snapshots and viewer isolation, opacity, clipping and camera controls follow [25](25-engineering-inspection.md). Engineering result-field overlays remain unimplemented. Depends on [01](01-design-document.md), [02](02-operation-contracts.md) and [03](03-geometry-backends.md).
+Status: implementation contract v2. The Three.js viewer displays current geometry with complete-scene loading, runtime response validation and resource cleanup verified by logic and Chromium tests. Revision-pinned PyVista sections/snapshots and viewer isolation, opacity, clipping and camera controls follow [25](25-engineering-inspection.md). Solved-field PyVista snapshots follow [28](28-meshing-and-linear-analysis.md); browser result-field overlays remain unimplemented. Depends on [01](01-design-document.md), [02](02-operation-contracts.md) and [03](03-geometry-backends.md).
 
 ## Technical presentation
 

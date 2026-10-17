@@ -12,15 +12,19 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 
+from design_engine.adapters.job_store import JobStoreError
+from design_engine.analysis_contracts import AnalysisRequest
 from design_engine.application import Engine, EngineError
 from design_engine.contracts import CompareRevisionsRequest, CreateWorkspaceRequest, ExecuteRequest
 from design_engine.delivery_contracts import DeliveryRequest
 from design_engine.inspection_contracts import InspectRequest
+from design_engine.jobs import AnalysisJobs
 from design_engine.registry import OPERATIONS
 
 
 def build_app(data_root: Path | None = None) -> FastAPI:
     engine = Engine(data_root or Path(os.environ.get("UGDE_DATA_DIR", ".data")))
+    jobs = AnalysisJobs(engine, os.environ.get("UGDE_BROKER_URL", "redis://127.0.0.1:6379/0"))
     mcp = MCPServer("Universal Generative Design Engine", version="0.1.0")
 
     def capabilities() -> dict[str, Any]:
@@ -61,6 +65,84 @@ def build_app(data_root: Path | None = None) -> FastAPI:
             return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
 
     @mcp.tool()
+    def engine_submit_analysis(request: AnalysisRequest) -> dict[str, Any]:
+        """Queue a revision-pinned analysis and return its durable job identity."""
+        try:
+            return jobs.submit(request)
+        except (EngineError, JobStoreError) as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_run_async_simulation(request: AnalysisRequest) -> dict[str, Any]:
+        """Queue the qualified CalculiX analysis through the shared job service."""
+        if request.operation.name == "mesh.generate":
+            return {
+                "status": "failed",
+                "error": {
+                    "code": "invalid_input",
+                    "message": "Expected structural or thermal analysis",
+                },
+            }
+        return engine_submit_analysis(request)
+
+    @mcp.tool()
+    def engine_job_status(workspace_id: str, job_id: str) -> dict[str, Any]:
+        """Read durable analysis job state and accepted evidence."""
+        try:
+            return jobs.store.get(workspace_id, job_id)
+        except JobStoreError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_get_job(workspace_id: str, job_id: str) -> dict[str, Any]:
+        """Read the existing analysis job status handler."""
+        return engine_job_status(workspace_id, job_id)
+
+    @mcp.tool()
+    def engine_cancel_job(workspace_id: str, job_id: str) -> dict[str, Any]:
+        """Cancel queued/running analysis and prevent cancelled publication."""
+        try:
+            return jobs.store.cancel(workspace_id, job_id)
+        except JobStoreError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_retry_job(workspace_id: str, job_id: str) -> dict[str, Any]:
+        """Explicitly retry a failed analysis within its bounded attempt budget."""
+        try:
+            return jobs.retry(workspace_id, job_id)
+        except JobStoreError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_analyze(request: AnalysisRequest) -> dict[str, Any]:
+        """Generate a solver mesh or run qualified static/steady thermal analysis."""
+        try:
+            return engine.analyze(request)
+        except EngineError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_generate_mesh(request: AnalysisRequest) -> dict[str, Any]:
+        """Delegate mesh.generate to the shared analysis service."""
+        if request.operation.name != "mesh.generate":
+            return {
+                "status": "failed",
+                "error": {"code": "invalid_input", "message": "Expected mesh.generate"},
+            }
+        return engine_analyze(request)
+
+    @mcp.tool()
+    def engine_run_analysis(request: AnalysisRequest) -> dict[str, Any]:
+        """Delegate a qualified structural/thermal operation to the analysis service."""
+        if request.operation.name == "mesh.generate":
+            return {
+                "status": "failed",
+                "error": {"code": "invalid_input", "message": "Expected an analysis operation"},
+            }
+        return engine_analyze(request)
+
+    @mcp.tool()
     def engine_deliver(request: DeliveryRequest) -> dict[str, Any]:
         """Check a manufacturing profile or export a revision-pinned engineering package."""
         try:
@@ -91,9 +173,14 @@ def build_app(data_root: Path | None = None) -> FastAPI:
     @mcp.tool()
     def engine_snapshot(request: InspectRequest) -> CallToolResult:
         """Return a revision-pinned inspection.snapshot as native MCP image content."""
-        if request.operation.name != "inspection.snapshot":
+        if request.operation.name not in {"inspection.snapshot", "inspection.result_snapshot"}:
             return CallToolResult(
-                content=[TextContent(type="text", text="Expected inspection.snapshot")],
+                content=[
+                    TextContent(
+                        type="text",
+                        text="Expected inspection.snapshot or inspection.result_snapshot",
+                    )
+                ],
                 is_error=True,
             )
         result = engine_inspect(request)
@@ -335,6 +422,54 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         except EngineError as exc:
             raise HTTPException(
                 status_code=409 if exc.code.endswith("conflict") else 400,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+
+    @app.post("/api/analyze")
+    def analyze(request: AnalysisRequest) -> dict[str, Any]:
+        try:
+            return engine.analyze(request)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=409 if exc.code.endswith("conflict") else 400,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+
+    @app.post("/api/jobs")
+    def submit_analysis(request: AnalysisRequest) -> dict[str, Any]:
+        try:
+            return jobs.submit(request)
+        except (EngineError, JobStoreError) as exc:
+            raise HTTPException(
+                status_code=409 if exc.code.endswith("conflict") else 400,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+
+    @app.get("/api/jobs/{job_id}")
+    def job_status(job_id: str, workspace_id: str) -> dict[str, Any]:
+        try:
+            return jobs.store.get(workspace_id, job_id)
+        except JobStoreError as exc:
+            raise HTTPException(
+                status_code=404, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str, workspace_id: str) -> dict[str, Any]:
+        try:
+            return jobs.store.cancel(workspace_id, job_id)
+        except JobStoreError as exc:
+            raise HTTPException(
+                status_code=404, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
+
+    @app.post("/api/jobs/{job_id}/retry")
+    def retry_job(job_id: str, workspace_id: str) -> dict[str, Any]:
+        try:
+            return jobs.retry(workspace_id, job_id)
+        except JobStoreError as exc:
+            raise HTTPException(
+                status_code=409 if exc.code.endswith("conflict") else 404,
                 detail={"code": exc.code, "message": str(exc)},
             ) from exc
 

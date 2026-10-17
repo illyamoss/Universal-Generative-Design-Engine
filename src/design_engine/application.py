@@ -5,19 +5,23 @@ import binascii
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
+from design_engine.adapters import analysis as analysis_adapter
 from design_engine.adapters import assembly as assembly_adapter
 from design_engine.adapters import delivery as delivery_adapter
 from design_engine.adapters import inspection as inspection_adapter
 from design_engine.adapters import openvdb as openvdb_adapter
+from design_engine.adapters.job_store import JobStore
 from design_engine.adapters.manifold import (
     BackendFailure,
     boolean_mesh,
@@ -35,6 +39,7 @@ from design_engine.adapters.opencascade import (
 )
 from design_engine.adapters.openvdb import BackendFailure as OpenVDBBackendFailure
 from design_engine.adapters.parameter_expressions import evaluate
+from design_engine.analysis_contracts import AnalysisRequest
 from design_engine.assembly_contracts import ConfigureAssemblyArguments, DefineAssemblyArguments
 from design_engine.batches import BatchInputError, preflight, resolve_results
 from design_engine.comparison import compare_documents
@@ -268,7 +273,66 @@ class Engine:
                 "snapshot.png" if operation.name.endswith("snapshot") else "section.vtp"
             )
             try:
-                if operation.name == "inspection.assembly_interference":
+                if operation.name == "inspection.result_snapshot":
+                    with self._connect() as connection:
+                        row = connection.execute(
+                            "SELECT result FROM executions WHERE workspace_id=? AND json_extract(result, '$.execution_id')=?",
+                            (request.workspace_id, arguments["analysis_execution_id"]),
+                        ).fetchone()
+                    if row is None:
+                        raise EngineError(
+                            "not_found", "Analysis execution does not exist in this workspace"
+                        )
+                    analysis = json.loads(row["result"])
+                    if (
+                        analysis["status"] != "succeeded"
+                        or analysis["source_revision"] != request.source_revision
+                    ):
+                        raise EngineError(
+                            "dependency_error",
+                            "Result snapshot must use the analysis source revision",
+                        )
+                    candidates = [
+                        value
+                        for value in analysis["outputs"].values()
+                        if value.get("result_artifact_id")
+                        and value.get("object_id") == selected_ids[0]
+                    ]
+                    if len(candidates) != 1:
+                        raise EngineError(
+                            "dependency_error", "Execution has no matching solved object"
+                        )
+                    solved = candidates[0]
+                    field = solved["measurements"].get("fields", {}).get(arguments["field"])
+                    if field is None or arguments["component"] >= field["components"]:
+                        raise EngineError(
+                            "invalid_input", "Requested field/component is unavailable"
+                        )
+                    artifact_id = solved["result_artifact_id"]
+                    evidence = inspection_adapter.run(
+                        operation.name,
+                        {
+                            "name": operation.name,
+                            "arguments": arguments,
+                            "sources": [],
+                            "result_path": str(self.artifact(request.workspace_id, artifact_id)),
+                            "field_unit": field["unit"],
+                            "component_name": field.get(
+                                "component_names", [str(i) for i in range(field["components"])]
+                            )[arguments["component"]],
+                            "output_path": str(output_path),
+                        },
+                    )
+                    conversions = [
+                        {
+                            "object_id": selected_ids[0],
+                            "source_artifact_id": artifact_id,
+                            "analysis_execution_id": analysis["execution_id"],
+                            "representation": "solver_tetra10_fields",
+                            "coordinate_conversion": "SI m to engine mm; field values retain recorded SI units",
+                        }
+                    ]
+                elif operation.name == "inspection.assembly_interference":
                     evidence = inspection_adapter.run(
                         operation.name,
                         {
@@ -553,6 +617,166 @@ class Engine:
                 artifacts,
             )
 
+    def analyze(
+        self, request: AnalysisRequest, *, _job: tuple[str, str] | None = None
+    ) -> dict[str, Any]:
+        """Derive a bounded native mesh/solution and preserve exact inputs and diagnostics."""
+        operation = request.operation
+        definition = OPERATIONS[(operation.name, operation.version)]
+        try:
+            arguments = definition.input_model.model_validate(operation.arguments).model_dump(
+                mode="json"
+            )
+        except ValidationError as exc:
+            raise EngineError("invalid_input", str(exc), operation.id) from exc
+        payload = request.model_dump(mode="json")
+        payload["operation"]["arguments"] = arguments
+        digest = self._fingerprint({"action": "analysis", **payload})
+        key = "analysis:" + request.idempotency_key
+        with self._connect() as connection:
+            prior = self._prior(connection, request.workspace_id, key, digest)
+            if prior is not None:
+                return prior
+        document = self.revision(request.workspace_id, request.source_revision)["document"]
+        obj = next(
+            (item for item in document["objects"] if item["id"] == arguments["object_id"]), None
+        )
+        if obj is None:
+            raise EngineError("not_found", "Analysis object must exist in the pinned revision")
+        if obj["representation"] != "opencascade_brep":
+            raise EngineError(
+                "unsupported_representation",
+                "This qualified solver path requires authoritative CAD geometry",
+            )
+        execution_id = self._id("exec")
+        with tempfile.TemporaryDirectory(prefix="ugde-analysis-") as directory:
+            temporary = Path(directory)
+            shutil.copyfile(
+                self.artifact(request.workspace_id, obj["native_artifact_id"]),
+                temporary / "source.step",
+            )
+            (temporary / "request.json").write_text(
+                json.dumps({"name": operation.name, "arguments": arguments}), encoding="utf-8"
+            )
+            error = None
+            try:
+                evidence = analysis_adapter.run(
+                    temporary,
+                    cancelled=(
+                        lambda: JobStore(self.database).stopped(
+                            request.workspace_id, _job[0], _job[1]
+                        )
+                    )
+                    if _job is not None
+                    else None,
+                    job_id=_job[0] if _job else None,
+                )
+            except analysis_adapter.AnalysisCancelled as exc:
+                raise EngineError("job_cancelled", str(exc), operation.id) from exc
+            except analysis_adapter.AnalysisFailure as exc:
+                error = {"code": "backend_failure", "stage": exc.stage, "message": str(exc)}
+                evidence = {"execution": "failed", "stage": exc.stage}
+            except (OSError, ValueError) as exc:
+                error = {"code": "backend_failure", "stage": "publication", "message": str(exc)}
+                evidence = {"execution": "failed", "stage": "publication"}
+            result: dict[str, Any] = {
+                "status": "failed" if error else "succeeded",
+                "execution_id": execution_id,
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "outputs": {
+                    operation.id: {
+                        "measurements": evidence,
+                        "arguments": arguments,
+                        "object_id": obj["id"],
+                        "source_artifact_id": obj["native_artifact_id"],
+                    }
+                },
+            }
+            if error:
+                result["error"] = error
+                (temporary / "failure.json").write_text(json.dumps(error), encoding="utf-8")
+                files = [
+                    (path.name, path, "diagnostic")
+                    for path in temporary.iterdir()
+                    if path.name
+                    in {"failure.json", "solver.log", "worker.log", "analysis.sta", "request.json"}
+                    and path.is_file()
+                ]
+                manifest: dict[str, Any] = {
+                    "source_revision": request.source_revision,
+                    "execution_id": execution_id,
+                    "status": "failed",
+                    "scope": "diagnostics only; no accepted partial solution",
+                }
+                _, package = build_package(temporary, manifest, document, files)
+                return self._commit_evidence(
+                    request.workspace_id,
+                    request.source_revision,
+                    "analysis-diagnostic:" + execution_id,
+                    digest,
+                    operation.id,
+                    result,
+                    [("diagnostic_artifact_id", package, "application/zip")],
+                    job=_job,
+                )
+            selected = {
+                "mesh_artifact_id": ("mesh.msh", "application/x-gmsh"),
+                "mesh_view_artifact_id": ("mesh.vtu", "application/vnd.vtk.vtu"),
+                "regions_artifact_id": ("regions.json", "application/json"),
+                "report_artifact_id": ("report.json", "application/json"),
+            }
+            if operation.name != "mesh.generate":
+                selected.update(
+                    {
+                        "result_artifact_id": ("results.vtu", "application/vnd.vtk.vtu"),
+                        "log_artifact_id": ("solver.log", "text/plain"),
+                        "input_artifact_id": ("analysis.inp", "text/plain"),
+                    }
+                )
+            if any(not (temporary / filename).is_file() for filename, _ in selected.values()):
+                raise EngineError(
+                    "backend_failure", "Analysis returned incomplete evidence artifacts"
+                )
+            files = [
+                (path.name, path, "analysis_input_or_evidence")
+                for path in sorted(temporary.iterdir())
+                if path.is_file() and path.name != "mesh_raw.inp"
+            ]
+            manifest = {
+                "schema_version": 1,
+                "source_revision": request.source_revision,
+                "execution_id": execution_id,
+                "object_id": obj["id"],
+                "source_artifact_id": obj["native_artifact_id"],
+                "arguments": arguments,
+                "measurements": evidence,
+                "scope": "single-object analysis reproduction inputs/results; not a workspace restore",
+            }
+            try:
+                _, package = build_package(temporary, manifest, document, files)
+            except ValueError as exc:
+                raise EngineError("resource_limit", str(exc), operation.id) from exc
+            except OSError as exc:
+                raise EngineError(
+                    "backend_failure", "Could not package analysis evidence", operation.id
+                ) from exc
+            artifacts = [
+                (label, temporary / filename, media_type)
+                for label, (filename, media_type) in selected.items()
+            ]
+            artifacts.append(("package_artifact_id", package, "application/zip"))
+            return self._commit_evidence(
+                request.workspace_id,
+                request.source_revision,
+                key,
+                digest,
+                operation.id,
+                result,
+                artifacts,
+                job=_job,
+            )
+
     def _mesh_sources(
         self,
         workspace_id: str,
@@ -624,6 +848,8 @@ class Engine:
         operation_id: str,
         result: dict[str, Any],
         artifacts: list[tuple[str, Path, str]],
+        *,
+        job: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         """Publish immutable evidence files/results together, without a design revision."""
         if any(not path.is_file() or path.stat().st_size == 0 for _, path, _ in artifacts):
@@ -633,6 +859,18 @@ class Engine:
             prior = self._prior(connection, workspace_id, key, digest)
             if prior is not None:
                 return prior
+            if job is not None:
+                owned = connection.execute(
+                    "SELECT state,token FROM analysis_jobs WHERE workspace_id=? AND id=?",
+                    (workspace_id, job[0]),
+                ).fetchone()
+                if owned is None or owned["state"] != "running" or owned["token"] != job[1]:
+                    raise EngineError(
+                        "job_cancelled"
+                        if owned and owned["state"] == "cancelled"
+                        else "job_conflict",
+                        "Analysis job no longer owns publication",
+                    )
             for label, path, media_type in artifacts:
                 data = path.read_bytes()
                 artifact_id = self._id("art")
@@ -651,6 +889,17 @@ class Engine:
                 "INSERT INTO executions VALUES (?,?,?,?)",
                 (workspace_id, key, digest, json.dumps(result)),
             )
+            if job is not None:
+                connection.execute(
+                    "UPDATE analysis_jobs SET state=?,result=?,updated_at=? WHERE id=? AND token=?",
+                    (
+                        "succeeded" if result["status"] == "succeeded" else "failed",
+                        json.dumps(result),
+                        time.time(),
+                        job[0],
+                        job[1],
+                    ),
+                )
         return result
 
     def _execute(

@@ -19,8 +19,8 @@ jobs:
           .venv/bin/python -m pip install --no-deps -e .
       - name: Format and lint
         run: |
-          .venv/bin/ruff format --check src tests worker-envs/opencascade worker-envs/openvdb
-          .venv/bin/ruff check src tests worker-envs/opencascade worker-envs/openvdb
+          .venv/bin/ruff format --check src tests worker-envs/opencascade worker-envs/openvdb worker-envs/analysis/worker.py
+          .venv/bin/ruff check src tests worker-envs/opencascade worker-envs/openvdb worker-envs/analysis/worker.py
       - name: Types
         run: .venv/bin/mypy src
       - name: Offscreen software rendering libraries
@@ -109,6 +109,39 @@ jobs:
           UGDE_REQUIRE_OPENVDB: '1'
           UGDE_REQUIRE_RENDER: '1'
         run: .venv/bin/pytest -q tests/test_inspection.py -k field
+
+  analysis:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+      - name: Install locked Linux CAD worker
+        run: conda create --yes --prefix .data/native-workers/opencascade --file worker-envs/opencascade/conda-linux-64.lock
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install isolated application and offscreen libraries
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-engineering.lock
+          .venv/bin/python -m pip install --no-deps -e .
+          sudo apt-get update -qq && sudo apt-get install -y libegl1 libgl1-mesa-dri libopengl0
+      - name: Build pinned native solver and broker runtimes
+        run: |
+          docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21 worker-envs/analysis
+          docker pull redis:7.2@sha256:46f15cf64fdef63e483dcda99e74e3d51c017b1175547b6bb874152ee2391aad
+      - name: Required real meshing, reference physics, result views and queued lifecycle
+        env:
+          UGDE_OCC_PYTHON: .data/native-workers/opencascade/bin/python
+          UGDE_REQUIRE_OCC: '1'
+          UGDE_REQUIRE_ANALYSIS: '1'
+          UGDE_REQUIRE_JOBS: '1'
+          UGDE_REQUIRE_RENDER: '1'
+          VTK_DEFAULT_OPENGL_WINDOW: vtkEGLRenderWindow
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: .venv/bin/pytest -q tests/test_analysis.py tests/test_analysis_jobs.py
 
   viewer:
     runs-on: ubuntu-latest

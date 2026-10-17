@@ -217,11 +217,11 @@ def test_migration_preserves_prior_installation(tmp_path: Path) -> None:
     assert counts(reopened) == saved
     assert reopened.workspace(wid)["pointers"] == {"main": revision}
     with sqlite3.connect(engine.database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
     Engine(tmp_path)
     assert counts(reopened) == saved
     with sqlite3.connect(engine.database) as connection:
-        connection.execute("PRAGMA user_version=2")
+        connection.execute("PRAGMA user_version=3")
     with pytest.raises(RuntimeError, match="newer"):
         Engine(tmp_path)
 
