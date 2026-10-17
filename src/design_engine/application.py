@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from design_engine.adapters import assembly as assembly_adapter
 from design_engine.adapters import inspection as inspection_adapter
 from design_engine.adapters import openvdb as openvdb_adapter
 from design_engine.adapters.manifold import (
@@ -33,6 +34,7 @@ from design_engine.adapters.opencascade import (
 )
 from design_engine.adapters.openvdb import BackendFailure as OpenVDBBackendFailure
 from design_engine.adapters.parameter_expressions import evaluate
+from design_engine.assembly_contracts import ConfigureAssemblyArguments, DefineAssemblyArguments
 from design_engine.batches import BatchInputError, preflight, resolve_results
 from design_engine.comparison import compare_documents
 from design_engine.contracts import (
@@ -240,6 +242,19 @@ class Engine:
         selected_ids = arguments.get(
             "object_ids", [arguments.get("target_id"), arguments.get("tool_id")]
         )
+        if operation.name == "inspection.assembly_interference":
+            assembly = document.get("assembly")
+            if assembly is None:
+                raise EngineError("not_found", "Revision has no prescribed assembly")
+            selected_ids = list(assembly["current_artifacts"])
+            if any(
+                identity not in by_id or by_id[identity].get("native_artifact_id") != artifact_id
+                for identity, artifact_id in assembly["current_artifacts"].items()
+            ):
+                raise EngineError(
+                    "dependency_error",
+                    "Assembly geometry changed; redefine frames before assembly inspection",
+                )
         if any(identity not in by_id for identity in selected_ids):
             raise EngineError("not_found", "Inspection objects must exist in the pinned revision")
         with tempfile.TemporaryDirectory(prefix="ugde-inspection-") as directory:
@@ -250,7 +265,34 @@ class Engine:
                 "snapshot.png" if operation.name.endswith("snapshot") else "section.vtp"
             )
             try:
-                if operation.name == "inspection.cad_clearance":
+                if operation.name == "inspection.assembly_interference":
+                    evidence = inspection_adapter.run(
+                        operation.name,
+                        {
+                            "minimum_clearance": arguments["minimum_clearance"],
+                            "parts": [
+                                {
+                                    "object_id": identity,
+                                    "path": str(
+                                        self.artifact(
+                                            request.workspace_id,
+                                            by_id[identity]["native_artifact_id"],
+                                        )
+                                    ),
+                                }
+                                for identity in selected_ids
+                            ],
+                        },
+                    )
+                    conversions = [
+                        {
+                            "object_id": identity,
+                            "source_artifact_id": by_id[identity]["native_artifact_id"],
+                            "representation": "opencascade_brep",
+                        }
+                        for identity in selected_ids
+                    ]
+                elif operation.name == "inspection.cad_clearance":
                     if any(
                         by_id[identity]["representation"] != "opencascade_brep"
                         for identity in selected_ids
@@ -364,7 +406,7 @@ class Engine:
                 prior = self._prior(connection, request.workspace_id, key, digest)
                 if prior is not None:
                     return prior
-                if operation.name != "inspection.cad_clearance":
+                if definition.effect == "derive":
                     if not output_path.is_file():
                         raise EngineError("backend_failure", "Inspection produced no artifact")
                     data = output_path.read_bytes()
@@ -441,6 +483,10 @@ class Engine:
         except ValueError as exc:
             raise EngineError("invalid_input", str(exc)) from exc
         operation = operation.model_copy(update={"arguments": resolved})
+        if operation.name in {"assembly.define", "assembly.configure"}:
+            return self._assembly_operation(
+                request, digest, document, operation, original_arguments, dependencies
+            )
         if operation.name in {
             "geometry.mesh_boolean",
             "geometry.mesh_import",
@@ -831,6 +877,174 @@ class Engine:
                 },
             }
             return self._commit(request, digest, new_document, published, result)
+
+    def _assembly_operation(
+        self,
+        request: ExecuteRequest,
+        digest: str,
+        document: dict[str, Any],
+        operation: Any,
+        original_arguments: dict[str, Any],
+        dependencies: set[str],
+    ) -> dict[str, Any]:
+        """Place all prescribed parts atomically, always from immutable reference geometry."""
+        objects = {item["id"]: item for item in document["objects"]}
+        previous = document.get("assembly")
+        try:
+            if operation.name == "assembly.define":
+                definition = DefineAssemblyArguments.model_validate(operation.arguments)
+                references = {}
+                for part in definition.parts:
+                    obj = objects.get(part.object_id)
+                    if obj is None:
+                        raise EngineError(
+                            "not_found", "Assembly parts must exist in the source revision"
+                        )
+                    if obj["representation"] != "opencascade_brep":
+                        raise EngineError(
+                            "unsupported_representation",
+                            "Prescribed assemblies currently require CAD parts",
+                        )
+                    references[part.object_id] = obj["native_artifact_id"]
+            else:
+                configuration = ConfigureAssemblyArguments.model_validate(operation.arguments)
+                if previous is None:
+                    raise EngineError("not_found", "Define an assembly before configuring it")
+                references = previous["reference_artifacts"]
+                if any(
+                    identity not in objects
+                    or objects[identity].get("native_artifact_id") != artifact_id
+                    for identity, artifact_id in previous["current_artifacts"].items()
+                ):
+                    raise EngineError(
+                        "dependency_error",
+                        "Assembly geometry changed; redefine attachment frames against current parts",
+                    )
+                values = json.loads(json.dumps(previous["definition"]))
+                if configuration.root_pose is not None:
+                    values["root_pose"] = configuration.root_pose.model_dump(mode="json")
+                joints = {joint["id"]: joint for joint in values["joints"]}
+                for name, position in configuration.positions.items():
+                    if name not in joints or position.unit != joints[name]["unit"]:
+                        raise EngineError(
+                            "invalid_input",
+                            "Configuration requires known joints and matching units",
+                        )
+                    joints[name]["position"] = position.value
+                definition = DefineAssemblyArguments.model_validate(values)
+        except ValidationError as exc:
+            raise EngineError("invalid_input", str(exc), operation.id) from exc
+        if document.get("rebuild_base_revision") is not None:
+            base = self.revision(request.workspace_id, document["rebuild_base_revision"])[
+                "document"
+            ]
+            if (
+                sum(
+                    item["name"] != "document.set_parameter"
+                    for item in document["operations"][len(base["operations"]) :]
+                )
+                >= MAX_PARAMETRIC_OPERATIONS
+            ):
+                raise EngineError(
+                    "resource_limit", "Parametric history supports at most 32 modeling operations"
+                )
+        normalized = definition.model_dump(mode="json")
+        new_document = json.loads(json.dumps(document))
+        updated_objects = {item["id"]: item for item in new_document["objects"]}
+        published: list[tuple[str, str, str, int]] = []
+        current_artifacts = {}
+        with tempfile.TemporaryDirectory(prefix="ugde-assembly-") as directory:
+            temporary = Path(directory)
+            try:
+                placement = assembly_adapter.poses(normalized)
+                staged_parts = []
+                for index, part in enumerate(definition.parts):
+                    identity = part.object_id
+                    step, stl, glb = (
+                        temporary / f"{index}{extension}" for extension in (".step", ".stl", ".glb")
+                    )
+                    measurements = create_solid(
+                        "cad_transform_matrix",
+                        {
+                            "source_step_path": str(
+                                self.artifact(request.workspace_id, references[identity])
+                            ),
+                            "matrix": placement["poses"][identity],
+                        },
+                        step,
+                        stl,
+                    )
+                    stl_to_glb(stl, glb)
+                    staged_parts.append((identity, step, glb, measurements))
+            except (OccBackendFailure, OSError, ValueError) as exc:
+                raise EngineError("backend_failure", str(exc), operation.id) from exc
+            # Native work for every part must succeed before any artifact becomes discoverable.
+            for identity, step, glb, measurements in staged_parts:
+                ids = {}
+                for path, media_type in ((step, "model/step"), (glb, "model/gltf-binary")):
+                    data = path.read_bytes()
+                    artifact_id = self._id("art")
+                    relative = f"artifacts/{hashlib.sha256(data).hexdigest()}{path.suffix}"
+                    destination = self.root / relative
+                    if not destination.exists():
+                        staged = self.root / "artifacts" / f".{uuid.uuid4().hex}.tmp"
+                        staged.write_bytes(data)
+                        os.replace(staged, destination)
+                    published.append((artifact_id, media_type, relative, len(data)))
+                    ids[path.suffix] = artifact_id
+                obj = updated_objects[identity]
+                obj.update(
+                    native_artifact_id=ids[".step"],
+                    preview_artifact_id=ids[".glb"],
+                    measurements=measurements,
+                    size_mm=[
+                        measurements["bounds_mm"][1][axis] - measurements["bounds_mm"][0][axis]
+                        for axis in range(3)
+                    ],
+                )
+                current_artifacts[identity] = ids[".step"]
+        new_document["assembly"] = {
+            "definition": normalized,
+            "reference_artifacts": references,
+            "current_artifacts": current_artifacts,
+            "placement": placement,
+        }
+        new_document["operations"].append(
+            {
+                "id": operation.id,
+                "name": operation.name,
+                "version": 1,
+                "object_id": definition.root_id,
+                "parameters": operation.arguments,
+                "arguments": original_arguments,
+                "parameter_dependencies": sorted(dependencies),
+            }
+        )
+        if dependencies and "rebuild_base_revision" not in new_document:
+            new_document["rebuild_base_revision"] = request.source_revision
+        result = {
+            "status": "succeeded",
+            "execution_id": self._id("exec"),
+            "workspace_id": request.workspace_id,
+            "source_revision": request.source_revision,
+            "result_revision": self._id("rev"),
+            "outputs": {
+                operation.id: {
+                    "object_id": definition.root_id,
+                    "updated_object_ids": list(current_artifacts),
+                    "placement": placement,
+                    "parts": {
+                        identity: {
+                            "native_artifact_id": updated_objects[identity]["native_artifact_id"],
+                            "artifact_id": updated_objects[identity]["preview_artifact_id"],
+                            "measurements": updated_objects[identity]["measurements"],
+                        }
+                        for identity in current_artifacts
+                    },
+                }
+            },
+        }
+        return self._commit(request, digest, new_document, published, result)
 
     def _mesh_field_operation(
         self,
@@ -1476,6 +1690,10 @@ class Engine:
                 updated_records = {item["id"]: item for item in rebuilt_document["operations"]}
                 new_document["objects"] = rebuilt_document["objects"]
                 new_document["parameters"] = rebuilt_document["parameters"]
+                if "assembly" in rebuilt_document:
+                    new_document["assembly"] = rebuilt_document["assembly"]
+                else:
+                    new_document.pop("assembly", None)
                 new_document["operations"] = [
                     updated_records.get(item["id"], item) for item in document["operations"]
                 ]

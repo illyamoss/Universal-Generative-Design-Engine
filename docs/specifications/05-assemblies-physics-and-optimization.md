@@ -1,6 +1,6 @@
 # 05 — Assemblies, physics and optimization contract
 
-Status: implementation contract v1; not implemented. Depends on specs [01](01-design-document.md), [02](02-operation-contracts.md), [03](03-geometry-backends.md), and [06](06-manufacturing-and-export.md) for final checks/exports. This scope retains CalculiX, SU2 and OpenMDAO.
+Status: implementation contract v1; prescribed CAD tree assemblies and exact configuration interference checks are implemented in [26](26-prescribed-cad-assemblies.md). Physics and optimization remain unimplemented. Depends on specs [01](01-design-document.md), [02](02-operation-contracts.md), [03](03-geometry-backends.md), and [06](06-manufacturing-and-export.md) for final checks/exports. This scope retains CalculiX, SU2 and OpenMDAO.
 
 ## Assemblies
 

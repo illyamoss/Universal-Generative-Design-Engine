@@ -255,6 +255,8 @@ class Operation(StrictModel):
         "revision.fork",
         "revision.promote",
         "geometry.box",
+        "assembly.define",
+        "assembly.configure",
         "geometry.cad_box",
         "geometry.cad_sphere",
         "geometry.cad_cylinder",

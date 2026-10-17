@@ -255,6 +255,12 @@ def main() -> None:
             solid_volume = measure(solid)[0]
             if not math.isfinite(solid_volume) or solid_volume <= 0:
                 raise ValueError("STEP import requires valid positive-volume solids")
+    elif primitive == "cad_transform_matrix":
+        source = read_step(parameters["source_step_path"])
+        matrix = parameters["matrix"]
+        transform = gp_Trsf()
+        transform.SetValues(*[float(value) for row in matrix for value in row])
+        shape = BRepBuilderAPI_Transform(source, transform, True).Shape()
     elif primitive == "cad_tessellate":
         shape = read_step(parameters["source_step_path"])
     elif primitive in FEATURES:
@@ -385,7 +391,8 @@ def main() -> None:
         raise RuntimeError("OpenCASCADE returned no valid positive-volume solid")
     if (
         primitive in FEATURES
-        or primitive in {"cad_translate", "cad_rotate", "cad_loft", "cad_import"}
+        or primitive
+        in {"cad_translate", "cad_rotate", "cad_loft", "cad_import", "cad_transform_matrix"}
     ) and any(
         not math.isfinite(value) or abs(value) > 10000 + TOLERANCE
         for point in bounds

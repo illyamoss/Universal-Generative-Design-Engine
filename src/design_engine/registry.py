@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from design_engine.assembly_contracts import ConfigureAssemblyArguments, DefineAssemblyArguments
 from design_engine.cad_contracts import (
     CadChamferArguments,
     CadCircularArrayArguments,
@@ -47,6 +48,7 @@ from design_engine.contracts import (
 )
 from design_engine.import_contracts import CadImportArguments
 from design_engine.inspection_contracts import (
+    AssemblyInterferenceArguments,
     ClearanceArguments,
     SectionArguments,
     SnapshotArguments,
@@ -133,6 +135,28 @@ CAD_CREATIONS = {"geometry.cad_cone", "geometry.cad_torus", "geometry.cad_sweep"
 
 
 OPERATIONS = {
+    ("inspection.assembly_interference", 1): OperationDefinition(
+        "inspection.assembly_interference",
+        1,
+        AssemblyInterferenceArguments,
+        backend="opencascade",
+        representation="cad_assembly",
+        effect="read",
+    ),
+    ("assembly.define", 1): OperationDefinition(
+        "assembly.define",
+        1,
+        DefineAssemblyArguments,
+        backend="opencascade",
+        representation="cad_assembly",
+    ),
+    ("assembly.configure", 1): OperationDefinition(
+        "assembly.configure",
+        1,
+        ConfigureAssemblyArguments,
+        backend="opencascade",
+        representation="cad_assembly",
+    ),
     ("inspection.cad_clearance", 1): OperationDefinition(
         "inspection.cad_clearance",
         1,

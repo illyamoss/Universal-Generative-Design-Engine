@@ -17,7 +17,7 @@ class InspectionFailure(Exception):
 
 def run(name: str, payload: dict[str, Any]) -> dict[str, Any]:
     repository = Path(__file__).resolve().parents[3]
-    if name == "inspection.cad_clearance":
+    if name in {"inspection.cad_clearance", "inspection.assembly_interference"}:
         python = os.environ.get(
             "UGDE_OCC_PYTHON", str(repository / ".data/native-workers/opencascade/bin/python")
         )

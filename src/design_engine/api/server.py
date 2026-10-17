@@ -83,6 +83,42 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         )
 
     @mcp.tool()
+    def engine_render_snapshot(request: InspectRequest) -> CallToolResult:
+        """Render inspection.snapshot through the shared image/evidence handler."""
+        return engine_snapshot(request)
+
+    @mcp.tool()
+    def engine_create_assembly(request: ExecuteRequest) -> dict[str, Any]:
+        """Define a prescribed CAD assembly through assembly.define."""
+        if len(request.operations) != 1 or request.operations[0].name != "assembly.define":
+            return {
+                "status": "failed",
+                "error": {
+                    "code": "invalid_input",
+                    "message": "Expected one assembly.define operation",
+                },
+            }
+        return engine_execute(request)
+
+    @mcp.tool()
+    def engine_define_joint(request: ExecuteRequest) -> dict[str, Any]:
+        """Define/redefine attachment frames and joints with a complete assembly.define."""
+        return engine_create_assembly(request)
+
+    @mcp.tool()
+    def engine_check_interference(request: InspectRequest) -> dict[str, Any]:
+        """Check all assembly part pairs at a pinned configuration; excludes continuous motion."""
+        if request.operation.name != "inspection.assembly_interference":
+            return {
+                "status": "failed",
+                "error": {
+                    "code": "invalid_input",
+                    "message": "Expected inspection.assembly_interference",
+                },
+            }
+        return engine_inspect(request)
+
+    @mcp.tool()
     def engine_fork_revision(request: ExecuteRequest) -> dict[str, Any]:
         """Create a named alternative through revision.fork."""
         if len(request.operations) != 1 or request.operations[0].name != "revision.fork":

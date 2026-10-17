@@ -28,6 +28,7 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 - [Physical lattices, mesh interchange and field distance](docs/specifications/23-physical-lattices-and-field-distance.md)
 - [Managed STEP import and component reuse](docs/specifications/24-managed-step-import.md)
 - [Engineering inspection and snapshots](docs/specifications/25-engineering-inspection.md)
+- [Prescribed CAD assemblies](docs/specifications/26-prescribed-cad-assemblies.md)
 - [Reusable patterned-pocket operations](docs/recipes/patterned-pockets.json)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
@@ -98,3 +99,10 @@ tests/test_inspection.py`. CAD queries additionally require the locked OCC worke
 sections require OpenVDB. The viewer supports object isolation, opacity, axis clipping
 in millimeters and standard camera views. See [25](docs/specifications/25-engineering-inspection.md)
 for representation/tolerance and graphics-backend limits.
+
+Prescribed CAD assemblies use `assembly.define` and `assembly.configure` in the existing
+execution registry. Named attachment frames and fixed/revolute/slider/ball tree joints
+place 2–16 separate CAD parts from immutable reference STEP geometry.
+`inspection.assembly_interference` checks every part pair at the selected configuration.
+See [26](docs/specifications/26-prescribed-cad-assemblies.md) for units, limits, stale
+attachments and the boundary between prescribed placement and kinematic solving.

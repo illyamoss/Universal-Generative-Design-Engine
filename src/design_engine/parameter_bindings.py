@@ -22,7 +22,7 @@ def resolve(value: Any, parameters: dict[str, Any], unit: str = "1") -> tuple[An
                 "1/mm"
                 if key == "sharpness_per_mm"
                 else "deg"
-                if key == "orientation_deg"
+                if key in {"orientation_deg", "angle_deg"}
                 else "1"
                 if key
                 in {

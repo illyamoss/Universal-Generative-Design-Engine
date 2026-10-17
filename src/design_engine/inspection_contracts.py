@@ -84,9 +84,19 @@ class ClearanceArguments(StrictModel):
         return self
 
 
+class AssemblyInterferenceArguments(StrictModel):
+    minimum_clearance: float = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
+    unit: Literal["mm"]
+
+
 class InspectionOperation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
-    name: Literal["inspection.cad_clearance", "inspection.section", "inspection.snapshot"]
+    name: Literal[
+        "inspection.cad_clearance",
+        "inspection.assembly_interference",
+        "inspection.section",
+        "inspection.snapshot",
+    ]
     version: Literal[1] = 1
     arguments: dict[str, object]
 

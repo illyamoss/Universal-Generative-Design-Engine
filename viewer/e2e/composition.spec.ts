@@ -415,3 +415,86 @@ test("loads native CAD arrays and split solids as a complete revision", async ({
   await expect(page.locator("#canvas")).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("loads a prescribed CAD joint configuration as separate parts", async ({ page, request }) => {
+  test.skip(process.env.UGDE_REQUIRE_OCC !== "1", "Requires the qualified OpenCASCADE worker");
+  const created = record(
+    await (
+      await request.post("/api/workspaces", { data: { idempotency_key: crypto.randomUUID() } })
+    ).json(),
+  );
+  const workspaceId = text(created.workspace_id);
+  let revisionId = text(created.result_revision);
+  const parts: string[] = [];
+  for (const id of ["base", "arm"]) {
+    const response = await request.post("/api/execute", {
+      data: {
+        workspace_id: workspaceId,
+        source_revision: revisionId,
+        expected_revision: revisionId,
+        target_pointer: "main",
+        idempotency_key: id,
+        operations: [
+          {
+            id,
+            name: "geometry.cad_box",
+            version: 1,
+            arguments: { size: { value: [20, 5, 5], unit: "mm" } },
+          },
+        ],
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+    const result = record(await response.json());
+    revisionId = text(result.result_revision);
+    parts.push(text(record(record(result.outputs)[id]).object_id));
+  }
+  const response = await request.post("/api/execute", {
+    data: {
+      workspace_id: workspaceId,
+      source_revision: revisionId,
+      expected_revision: revisionId,
+      target_pointer: "main",
+      idempotency_key: "assembly",
+      operations: [
+        {
+          id: "assembly",
+          name: "assembly.define",
+          version: 1,
+          arguments: {
+            unit: "mm",
+            root_id: parts[0],
+            parts: parts.map((object_id, index) => ({
+              object_id,
+              frames: [{ name: "mount", origin: index === 0 ? [20, 0, 0] : [0, 0, 0] }],
+            })),
+            joints: [
+              {
+                id: "hinge",
+                kind: "revolute",
+                parent_id: parts[0],
+                child_id: parts[1],
+                parent_frame: "mount",
+                child_frame: "mount",
+                unit: "deg",
+                position: 90,
+                lower: -180,
+                upper: 180,
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const result = record(await response.json());
+  await page.goto(`/#${workspaceId}`);
+  await expect(page.locator("#status")).toHaveText(
+    `Revision ${text(result.result_revision)} · 2 objects`,
+  );
+  await expect(page.getByLabel("Selected object", { exact: true }).locator("option")).toHaveCount(
+    3,
+  );
+  await expect(page.locator("canvas")).toBeVisible();
+});
