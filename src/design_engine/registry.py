@@ -5,6 +5,21 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from design_engine.cad_contracts import (
+    CadChamferArguments,
+    CadCircularArrayArguments,
+    CadConeArguments,
+    CadFilletArguments,
+    CadLinearArrayArguments,
+    CadMirrorArguments,
+    CadOffsetArguments,
+    CadSewArguments,
+    CadShellArguments,
+    CadSplitArguments,
+    CadSweepArguments,
+    CadTorusArguments,
+    CadTrimArguments,
+)
 from design_engine.contracts import (
     MAX_BATCH_OPERATIONS,
     MAX_DESIGN_PARAMETERS,
@@ -61,7 +76,31 @@ class OperationDefinition:
         }
 
 
+ADVANCED_CAD_MODELS: dict[str, type[BaseModel]] = {
+    "geometry.cad_cone": CadConeArguments,
+    "geometry.cad_torus": CadTorusArguments,
+    "geometry.cad_sweep": CadSweepArguments,
+    "geometry.cad_fillet": CadFilletArguments,
+    "geometry.cad_chamfer": CadChamferArguments,
+    "geometry.cad_shell": CadShellArguments,
+    "geometry.cad_offset": CadOffsetArguments,
+    "geometry.cad_linear_array": CadLinearArrayArguments,
+    "geometry.cad_circular_array": CadCircularArrayArguments,
+    "geometry.cad_mirror": CadMirrorArguments,
+    "geometry.cad_split": CadSplitArguments,
+    "geometry.cad_trim": CadTrimArguments,
+    "geometry.cad_sew": CadSewArguments,
+}
+CAD_CREATIONS = {"geometry.cad_cone", "geometry.cad_torus", "geometry.cad_sweep"}
+
+
 OPERATIONS = {
+    **{
+        (name, 1): OperationDefinition(
+            name, 1, model, backend="opencascade", representation="opencascade_brep"
+        )
+        for name, model in ADVANCED_CAD_MODELS.items()
+    },
     ("geometry.cad_loft", 1): OperationDefinition(
         "geometry.cad_loft",
         1,

@@ -18,7 +18,12 @@ def resolve(value: Any, parameters: dict[str, Any], unit: str = "1") -> tuple[An
         result = {}
         dependencies: set[str] = set()
         for key, item in value.items():
-            result[key], names = resolve(item, parameters, local_unit)
+            field_unit = (
+                "1"
+                if key in {"count", "expected_count", "axis", "normal", "profile_x"}
+                else local_unit
+            )
+            result[key], names = resolve(item, parameters, field_unit)
             dependencies.update(names)
         return result, dependencies
     if isinstance(value, (list, tuple)):

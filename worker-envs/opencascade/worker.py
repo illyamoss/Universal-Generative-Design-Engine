@@ -38,6 +38,14 @@ from OCC.Core.STEPControl import (
 from OCC.Core.StlAPI import StlAPI_Writer
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
 from OCC.Core.TopExp import TopExp_Explorer
+from solid_features import (
+    FEATURES,
+    SelectionFailure,
+    feature,
+    members,
+    reject_self_intersection,
+    topology,
+)
 
 TOLERANCE = 1e-6
 PREVIEW_LINEAR_DEFLECTION_MM = 0.01
@@ -233,7 +241,47 @@ def loft_profiles(parameters: dict[str, Any]) -> object:
 def main() -> None:
     request: dict[str, Any] = json.load(sys.stdin)
     primitive, parameters = request["primitive"], request["parameters"]
-    if primitive == "cad_boolean":
+    if primitive in FEATURES:
+        source = (
+            read_step(parameters["source_step_path"]) if "source_step_path" in parameters else None
+        )
+        try:
+            shape = feature(primitive, parameters, source, profile_face)
+        except RuntimeError as exc:
+            raise ValueError(f"OpenCASCADE rejected the feature: {exc}") from exc
+        if shape.IsNull() or solid_count(shape) == 0:
+            raise EmptyResult("Feature produced no volumetric solid")
+        if solid_count(shape) > 128:
+            raise ValueError("Feature exceeds the 128-solid budget")
+        if (
+            primitive
+            in {
+                "cad_cone",
+                "cad_torus",
+                "cad_sweep",
+                "cad_fillet",
+                "cad_chamfer",
+                "cad_shell",
+                "cad_offset",
+                "cad_sew",
+            }
+            and solid_count(shape) != 1
+        ):
+            raise ValueError("Feature requires exactly one resulting solid")
+        if has_free_geometry(shape) or not BRepCheck_Analyzer(shape).IsValid():
+            raise ValueError("Feature did not produce valid closed volumetric geometry")
+        if primitive in {"cad_sweep", "cad_fillet", "cad_chamfer", "cad_shell", "cad_offset"}:
+            reject_self_intersection(shape)
+        if primitive == "cad_sew":
+            old_volume, old_bounds = measure(source)
+            new_volume, new_bounds = measure(shape)
+            if not math.isclose(old_volume, new_volume, abs_tol=TOLERANCE) or any(
+                not math.isclose(a, b, abs_tol=TOLERANCE)
+                for ap, bp in zip(old_bounds, new_bounds, strict=True)
+                for a, b in zip(ap, bp, strict=True)
+            ):
+                raise ValueError("Sewing changed source measurements")
+    elif primitive == "cad_boolean":
         shape = boolean_shape(parameters)
     elif primitive == "cad_translate":
         translation = parameters["translation_mm"]
@@ -319,7 +367,7 @@ def main() -> None:
     count = solid_count(shape)
     if count == 0 or not math.isfinite(volume) or volume <= 0:
         raise RuntimeError("OpenCASCADE returned no valid positive-volume solid")
-    if primitive in {"cad_translate", "cad_rotate", "cad_loft"} and any(
+    if (primitive in FEATURES or primitive in {"cad_translate", "cad_rotate", "cad_loft"}) and any(
         abs(value) > 10000 + TOLERANCE for point in bounds for value in point
     ):
         raise ValueError("Geometry must remain within [-10000, 10000] mm")
@@ -358,6 +406,17 @@ def main() -> None:
     stl_writer.SetASCIIMode(False)
     if not stl_writer.Write(shape, str(stl_path)) or stl_path.stat().st_size == 0:
         raise RuntimeError("OpenCASCADE failed to write STL preview source")
+    if count > 1:
+        parts = Path(request["stl_parts_path"])
+        parts.mkdir()
+        for index, solid in enumerate(members(shape, TopAbs_SOLID)):
+            part = parts / f"{index:03d}.stl"
+            if (
+                not stl_writer.Write(solid, str(part))
+                or not part.is_file()
+                or part.stat().st_size == 0
+            ):
+                raise RuntimeError("OpenCASCADE failed to write a solid preview part")
     print(
         json.dumps(
             {
@@ -365,6 +424,7 @@ def main() -> None:
                 "solid_count": count,
                 "bounds_mm": bounds,
                 "bounds_method": "opencascade_optimal",
+                "topology": topology(shape),
                 "backend": "opencascade",
                 "pythonocc_version": getattr(OCC, "VERSION", "unknown"),
                 "opencascade_version": opencascade_version(),
@@ -381,6 +441,9 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
+    except SelectionFailure as exc:
+        print(json.dumps({"error": {"code": exc.code, "message": str(exc)}}))
+        raise SystemExit(2) from None
     except EmptyResult as exc:
         print(json.dumps({"error": {"code": "empty_result", "message": str(exc)}}))
         raise SystemExit(2) from None

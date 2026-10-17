@@ -1,0 +1,163 @@
+{
+  "operations": [
+    {
+      "id": "radius",
+      "name": "document.set_parameter",
+      "version": 1,
+      "arguments": {
+        "name": "pocket_radius",
+        "definition": {
+          "value": 2.5,
+          "unit": "mm"
+        }
+      }
+    },
+    {
+      "id": "count",
+      "name": "document.set_parameter",
+      "version": 1,
+      "arguments": {
+        "name": "pocket_count",
+        "definition": {
+          "value": 4,
+          "unit": "1"
+        }
+      }
+    },
+    {
+      "id": "stock",
+      "name": "geometry.cad_box",
+      "version": 1,
+      "arguments": {
+        "size": {
+          "value": [
+            80,
+            80,
+            10
+          ],
+          "unit": "mm"
+        }
+      }
+    },
+    {
+      "id": "center_stock",
+      "name": "geometry.cad_translate",
+      "version": 1,
+      "arguments": {
+        "object_id": {
+          "result": "stock",
+          "output": "object"
+        },
+        "translation": {
+          "value": [
+            -40,
+            -40,
+            0
+          ],
+          "unit": "mm"
+        }
+      }
+    },
+    {
+      "id": "edge_break",
+      "name": "geometry.cad_chamfer",
+      "version": 1,
+      "arguments": {
+        "object_id": {
+          "result": "center_stock",
+          "output": "object"
+        },
+        "edges": [
+          {
+            "center": [
+              -40,
+              0,
+              10
+            ],
+            "expected_count": 1
+          }
+        ],
+        "distance": 1,
+        "unit": "mm"
+      }
+    },
+    {
+      "id": "cutter",
+      "name": "geometry.cad_cylinder",
+      "version": 1,
+      "arguments": {
+        "radius": {
+          "parameter": "pocket_radius"
+        },
+        "height": 14,
+        "unit": "mm"
+      }
+    },
+    {
+      "id": "place_cutter",
+      "name": "geometry.cad_translate",
+      "version": 1,
+      "arguments": {
+        "object_id": {
+          "result": "cutter",
+          "output": "object"
+        },
+        "translation": {
+          "value": [
+            25,
+            0,
+            -2
+          ],
+          "unit": "mm"
+        }
+      }
+    },
+    {
+      "id": "pattern",
+      "name": "geometry.cad_circular_array",
+      "version": 1,
+      "arguments": {
+        "object_id": {
+          "result": "place_cutter",
+          "output": "object"
+        },
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "pivot": {
+          "value": [
+            0,
+            0,
+            0
+          ],
+          "unit": "mm"
+        },
+        "count": {
+          "parameter": "pocket_count"
+        },
+        "step_angle": {
+          "value": 90,
+          "unit": "deg"
+        }
+      }
+    },
+    {
+      "id": "pockets",
+      "name": "geometry.cad_boolean",
+      "version": 1,
+      "arguments": {
+        "target_id": {
+          "result": "edge_break",
+          "output": "object"
+        },
+        "tool_id": {
+          "result": "pattern",
+          "output": "object"
+        },
+        "mode": "difference"
+      }
+    }
+  ]
+}

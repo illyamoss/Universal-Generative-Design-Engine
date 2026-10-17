@@ -17,6 +17,7 @@ from design_engine.adapters.opencascade import BackendFailure as OccBackendFailu
 from design_engine.adapters.opencascade import (
     EmptyResult,
     InvalidGeometry,
+    SelectionFailure,
     create_solid,
     stl_to_glb,
 )
@@ -48,7 +49,7 @@ from design_engine.contracts import (
 )
 from design_engine.migrations import migrate
 from design_engine.parameter_bindings import resolve
-from design_engine.registry import OPERATIONS
+from design_engine.registry import ADVANCED_CAD_MODELS, CAD_CREATIONS, OPERATIONS
 
 
 class EngineError(Exception):
@@ -255,6 +256,8 @@ class Engine:
             "geometry.cad_rotate",
             "geometry.cad_boolean",
         }
+        if operation.name in ADVANCED_CAD_MODELS:
+            creates_object = operation.name in CAD_CREATIONS
         if creates_object and len(objects) >= MAX_WORKSPACE_OBJECTS:
             raise EngineError("invalid_input", "Workspace object limit is 64")
         primitive: str
@@ -366,6 +369,28 @@ class Engine:
                 }
                 parameter_values = {}
                 object_id = created_object_id or self._id("obj")
+            elif operation.name in ADVANCED_CAD_MODELS:
+                feature = ADVANCED_CAD_MODELS[operation.name].model_validate(operation.arguments)
+                recorded_parameters = feature.model_dump(mode="json", exclude={"backend"})
+                parameters = dict(recorded_parameters)
+                cad_primitive = operation.name.removeprefix("geometry.")
+                primitive = cad_primitive
+                parameter_values = {}
+                if operation.name in CAD_CREATIONS:
+                    object_id = created_object_id or self._id("obj")
+                else:
+                    object_id = str(recorded_parameters["object_id"])
+                    target = next((item for item in objects if item["id"] == object_id), None)
+                    if target is None:
+                        raise EngineError("not_found", "Object does not exist in source revision")
+                    if target["representation"] != "opencascade_brep":
+                        raise EngineError(
+                            "unsupported_operation", "CAD features require an OpenCASCADE object"
+                        )
+                    parameters["source_step_path"] = str(
+                        self.artifact(request.workspace_id, target["native_artifact_id"])
+                    )
+                    recorded_parameters["source_native_artifact_id"] = target["native_artifact_id"]
             elif operation.name == "geometry.cad_loft":
                 loft = CadLoftArguments.model_validate(operation.arguments)
                 primitive = "cad_loft"
@@ -476,6 +501,8 @@ class Engine:
                     measurements = create_solid(cad_primitive, parameters, step, stl)
                     stl_to_glb(stl, preview)
                     artifact_payloads.append(("model/step", ".step", step.read_bytes()))
+            except SelectionFailure as exc:
+                raise EngineError(exc.code, str(exc)) from exc
             except EmptyResult as exc:
                 raise EngineError("empty_result", str(exc)) from exc
             except InvalidGeometry as exc:

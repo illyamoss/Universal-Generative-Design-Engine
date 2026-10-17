@@ -283,3 +283,104 @@ test("loads the final complete batch revision and its current previews", async (
   expect(loaded.some((url) => url.endsWith(text(record(outputs.first).artifact_id)))).toBeFalsy();
   expect(errors).toEqual([]);
 });
+
+test("loads native CAD arrays and split solids as a complete revision", async ({
+  page,
+  request,
+}) => {
+  test.skip(process.env.UGDE_REQUIRE_OCC !== "1", "Requires the qualified OpenCASCADE worker");
+  const created = await request.post("/api/workspaces", {
+    data: { idempotency_key: crypto.randomUUID() },
+  });
+  expect(created.ok()).toBeTruthy();
+  const workspace = record(await created.json());
+  const workspaceId = text(workspace.workspace_id);
+  const revision = text(workspace.result_revision);
+  const reference = (result: string) => ({ result, output: "object" });
+  const response = await request.post("/api/execute", {
+    data: {
+      workspace_id: workspaceId,
+      source_revision: revision,
+      expected_revision: revision,
+      target_pointer: "main",
+      idempotency_key: "native-cad",
+      operations: [
+        {
+          id: "box",
+          name: "geometry.cad_box",
+          version: 1,
+          arguments: { size: { value: [20, 20, 10], unit: "mm" } },
+        },
+        {
+          id: "shell",
+          name: "geometry.cad_shell",
+          version: 1,
+          arguments: {
+            object_id: reference("box"),
+            faces: [{ center: [10, 10, 10], expected_count: 1 }],
+            thickness: -2,
+            unit: "mm",
+          },
+        },
+        {
+          id: "array",
+          name: "geometry.cad_linear_array",
+          version: 1,
+          arguments: {
+            object_id: reference("shell"),
+            count: 3,
+            step: { value: [25, 0, 0], unit: "mm" },
+          },
+        },
+        {
+          id: "other",
+          name: "geometry.cad_box",
+          version: 1,
+          arguments: { size: { value: [20, 20, 10], unit: "mm" } },
+        },
+        {
+          id: "split",
+          name: "geometry.cad_split",
+          version: 1,
+          arguments: {
+            object_id: reference("other"),
+            plane: { origin: { value: [7, 0, 0], unit: "mm" }, normal: [1, 0, 0] },
+          },
+        },
+        {
+          id: "move",
+          name: "geometry.cad_translate",
+          version: 1,
+          arguments: {
+            object_id: reference("split"),
+            translation: { value: [0, 40, 0], unit: "mm" },
+          },
+        },
+      ],
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const result = record(await response.json());
+  expect(result.status).toBe("succeeded");
+  const outputs = record(result.outputs);
+  expect(record(record(outputs.array).measurements).solid_count).toBe(3);
+  expect(record(record(outputs.move).measurements).solid_count).toBe(2);
+  const artifacts = [
+    text(record(outputs.array).artifact_id),
+    text(record(outputs.move).artifact_id),
+  ];
+  const loaded: string[] = [];
+  const errors: string[] = [];
+  page.on("response", (item) => {
+    if (item.url().includes("/artifacts/") && item.ok()) loaded.push(item.url());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`/#${workspaceId}`);
+  await expect(page.locator("#status")).toHaveText(
+    `Revision ${text(result.result_revision)} · 2 objects`,
+  );
+  for (const artifact of artifacts)
+    expect(loaded.some((url) => url.endsWith(artifact))).toBeTruthy();
+  await expect(page.locator("#canvas")).toBeVisible();
+  expect(errors).toEqual([]);
+});

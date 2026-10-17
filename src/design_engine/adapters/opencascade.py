@@ -20,6 +20,14 @@ class InvalidGeometry(BackendFailure):
     """The native worker rejected the supplied geometry."""
 
 
+class SelectionFailure(InvalidGeometry):
+    """A geometric query did not resolve its declared match count."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
 class EmptyResult(InvalidGeometry):
     """A requested operation produced no volumetric solid."""
 
@@ -36,6 +44,7 @@ def create_solid(
         "parameters": parameters,
         "step_path": str(step),
         "stl_path": str(stl),
+        "stl_parts_path": str(stl.with_suffix(".parts")),
     }
     try:
         completed = subprocess.run(
@@ -74,6 +83,10 @@ def create_solid(
                 )
                 raise BackendFailure(message)
             if completed.returncode == 2 and isinstance(error, dict):
+                if error.get("code") in {"selection_not_found", "selection_ambiguous"}:
+                    raise SelectionFailure(
+                        str(error["code"]), str(error.get("message", "Selection failed"))
+                    )
                 if error.get("code") == "empty_result":
                     raise EmptyResult(str(error.get("message", "No volumetric result")))
                 if error.get("code") == "invalid_input":
@@ -97,7 +110,7 @@ def create_solid(
     return measurements
 
 
-def stl_to_glb(stl: Path, output: Path) -> None:
+def _preview_mesh(stl: Path) -> trimesh.Trimesh:
     mesh = trimesh.load(stl, force="mesh")
     if not isinstance(mesh, trimesh.Trimesh):
         raise BackendFailure("STL preview source did not contain a triangle mesh")
@@ -108,7 +121,19 @@ def stl_to_glb(stl: Path, output: Path) -> None:
     if mesh.is_empty:
         raise BackendFailure("STL preview source contains no nondegenerate triangles")
     mesh.apply_scale(0.001)  # type: ignore[no-untyped-call]  # trimesh exposes no method stubs.
-    exported = mesh.export(file_type="glb")
+    return mesh
+
+
+def stl_to_glb(stl: Path, output: Path) -> None:
+    parts = stl.with_suffix(".parts")
+    if parts.is_dir():
+        # Keep coincident split interfaces in separate meshes; welding loses solid ownership.
+        meshes = [_preview_mesh(path) for path in sorted(parts.glob("*.stl"))]
+        if not meshes:
+            raise BackendFailure("Native multi-solid preview has no parts")
+        exported = trimesh.Scene(meshes).export(file_type="glb")  # type: ignore[no-untyped-call]  # Scene.export has no stubs.
+    else:
+        exported = _preview_mesh(stl).export(file_type="glb")
     if not isinstance(exported, bytes):
         raise BackendFailure("trimesh GLB writer returned non-binary output")
     output.write_bytes(exported)
