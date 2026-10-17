@@ -241,7 +241,9 @@ def loft_profiles(parameters: dict[str, Any]) -> object:
 def main() -> None:
     request: dict[str, Any] = json.load(sys.stdin)
     primitive, parameters = request["primitive"], request["parameters"]
-    if primitive in FEATURES:
+    if primitive == "cad_tessellate":
+        shape = read_step(parameters["source_step_path"])
+    elif primitive in FEATURES:
         source = (
             read_step(parameters["source_step_path"]) if "source_step_path" in parameters else None
         )
@@ -398,6 +400,9 @@ def main() -> None:
         if primitive in {"cad_sphere", "cad_cylinder"}
         else (PREVIEW_LINEAR_DEFLECTION_MM, PREVIEW_ANGULAR_DEFLECTION_RAD)
     )
+    if primitive == "cad_tessellate":
+        linear_deflection = float(parameters["linear_deflection"])
+        angular_deflection = float(parameters["angular_deflection"])
     mesher = BRepMesh_IncrementalMesh(shape, linear_deflection, False, angular_deflection, True)
     mesher.Perform()
     if not mesher.IsDone():

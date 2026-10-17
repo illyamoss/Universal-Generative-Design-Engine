@@ -1,5 +1,7 @@
 """Revision and artifact coordination for the first geometry slice."""
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -17,6 +19,7 @@ from design_engine.adapters.manifold import (
     BackendFailure,
     boolean_mesh,
     create_primitive,
+    import_mesh,
     validate_mesh,
 )
 from design_engine.adapters.opencascade import BackendFailure as OccBackendFailure
@@ -55,12 +58,17 @@ from design_engine.contracts import (
     SphereArguments,
 )
 from design_engine.mesh_field_contracts import (
+    CadToMeshArguments,
+    CalibratedLatticeArguments,
     FieldBooleanArguments,
     FieldFromMeshArguments,
     FieldLatticeArguments,
+    FieldOffsetArguments,
+    FieldReinitializeArguments,
     FieldSphereArguments,
     FieldToMeshArguments,
     MeshBooleanArguments,
+    MeshImportArguments,
 )
 from design_engine.migrations import migrate
 from design_engine.parameter_bindings import resolve
@@ -255,6 +263,11 @@ class Engine:
         operation = operation.model_copy(update={"arguments": resolved})
         if operation.name in {
             "geometry.mesh_boolean",
+            "geometry.mesh_import",
+            "geometry.cad_to_mesh",
+            "geometry.field_reinitialize",
+            "geometry.field_offset",
+            "geometry.field_lattice_calibrated",
             "geometry.field_sphere",
             "geometry.field_from_mesh",
             "geometry.field_boolean",
@@ -675,8 +688,105 @@ class Engine:
             mesh_path = temporary / "result.obj"
             preview_path = temporary / "preview.glb"
             vdb_path = temporary / "result.vdb"
+            source_upload: tuple[str, str, bytes] | None = None
             try:
-                if name == "geometry.mesh_boolean":
+                if name == "geometry.mesh_import":
+                    upload = MeshImportArguments.model_validate(arguments)
+                    try:
+                        data = (
+                            base64.b64decode(upload.data_base64, validate=True)
+                            if upload.data_base64 is not None
+                            else self.artifact(
+                                request.workspace_id, str(upload.source_artifact_id)
+                            ).read_bytes()
+                        )
+                    except (ValueError, binascii.Error) as exc:
+                        raise EngineError(
+                            "invalid_input", "Mesh upload must be valid base64"
+                        ) from exc
+                    if not data or len(data) > 16 * 1024 * 1024:
+                        raise EngineError(
+                            "resource_limit", "Mesh upload must be nonempty and at most sixteen MiB"
+                        )
+                    if upload.format == "glb" and upload.source_unit != "m":
+                        raise EngineError(
+                            "invalid_input", "glTF geometry uses meters; source_unit must be m"
+                        )
+                    uploaded = temporary / f"uploaded.{upload.format}"
+                    uploaded.write_bytes(data)
+                    measurements = import_mesh(
+                        uploaded, upload.source_unit, preview_path, mesh_path, upload.source_up_axis
+                    )
+                    source_upload = ("application/octet-stream", f".{upload.format}", data)
+                    output_representation = "manifold_mesh"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = {
+                        "format": upload.format,
+                        "source_unit": upload.source_unit,
+                        "source_up_axis": upload.source_up_axis,
+                        "source_sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                elif name == "geometry.cad_to_mesh":
+                    conversion = CadToMeshArguments.model_validate(arguments)
+                    source = next((x for x in objects if x["id"] == conversion.object_id), None)
+                    if source is None:
+                        raise EngineError("not_found", "CAD source does not exist")
+                    if source["representation"] != "opencascade_brep":
+                        raise EngineError(
+                            "unsupported_operation", "CAD tessellation requires a B-Rep"
+                        )
+                    stl = temporary / "tessellated.stl"
+                    cad_measurements = create_solid(
+                        "cad_tessellate",
+                        {
+                            "source_step_path": str(
+                                self.artifact(request.workspace_id, source["native_artifact_id"])
+                            ),
+                            "linear_deflection": conversion.linear_deflection,
+                            "angular_deflection": conversion.angular_deflection,
+                        },
+                        temporary / "roundtrip.step",
+                        stl,
+                    )
+                    measurements = import_mesh(stl, "mm", preview_path, mesh_path)
+                    measurements["cad_tessellation"] = cad_measurements["preview_meshing"]
+                    output_representation = "manifold_mesh"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = {
+                        **conversion.model_dump(mode="json"),
+                        "source_native_artifact_id": source["native_artifact_id"],
+                    }
+                elif name in {"geometry.field_reinitialize", "geometry.field_offset"}:
+                    model = (
+                        FieldReinitializeArguments
+                        if name.endswith("reinitialize")
+                        else FieldOffsetArguments
+                    )
+                    field_args = model.model_validate(arguments)
+                    source = next((x for x in objects if x["id"] == field_args.object_id), None)
+                    if source is None:
+                        raise EngineError("not_found", "Field source does not exist")
+                    if source["representation"] != "openvdb_level_set":
+                        raise EngineError(
+                            "unsupported_operation", "Operation requires an OpenVDB field"
+                        )
+                    measurements = openvdb_adapter.run(
+                        primitive,
+                        field_args.model_dump(mode="json"),
+                        vdb_path=vdb_path,
+                        mesh_path=mesh_path,
+                        source_vdb_path=self.artifact(
+                            request.workspace_id, source["field_artifact_id"]
+                        ),
+                    )
+                    openvdb_adapter.mesh_to_preview(mesh_path, preview_path)
+                    output_representation = "openvdb_level_set"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = {
+                        **field_args.model_dump(mode="json"),
+                        "source_field_artifact_id": source["field_artifact_id"],
+                    }
+                elif name == "geometry.mesh_boolean":
                     request_args = MeshBooleanArguments.model_validate(arguments)
                     target = next(
                         (item for item in objects if item["id"] == request_args.target_id), None
@@ -728,30 +838,62 @@ class Engine:
                     output_representation = "openvdb_level_set"
                     object_id = created_object_id or self._id("obj")
                     recorded = sphere_args.model_dump(mode="json", exclude={"backend"})
-                elif name == "geometry.field_lattice":
-                    lattice_args = FieldLatticeArguments.model_validate(arguments)
-                    clip_mesh = temporary / "clip-box.npz"
-                    openvdb_adapter.create_clip_box_arrays(lattice_args.size, clip_mesh)
-                    parameters = {
-                        "family": lattice_args.family,
-                        "size_mm": lattice_args.size,
-                        "cell_size_mm": lattice_args.cell_size,
-                        "voxel_size_mm": lattice_args.voxel_size,
-                        "surface_threshold": lattice_args.surface_threshold,
-                        "density_gradient": lattice_args.density_gradient,
-                        "orientation_deg": lattice_args.orientation_deg,
-                    }
-                    measurements = openvdb_adapter.run(
-                        "field_lattice",
-                        parameters,
-                        vdb_path=vdb_path,
-                        mesh_path=mesh_path,
-                        clip_mesh_arrays_path=clip_mesh,
-                    )
-                    openvdb_adapter.mesh_to_preview(mesh_path, preview_path)
-                    output_representation = "openvdb_level_set"
-                    object_id = created_object_id or self._id("obj")
-                    recorded = lattice_args.model_dump(mode="json", exclude={"backend"})
+                elif name in {"geometry.field_lattice", "geometry.field_lattice_calibrated"}:
+                    if name == "geometry.field_lattice_calibrated":
+                        physical_args = CalibratedLatticeArguments.model_validate(arguments)
+                        clip_mesh = temporary / "clip-box.npz"
+                        openvdb_adapter.create_clip_box_arrays(physical_args.size, clip_mesh)
+                        measurements = openvdb_adapter.run(
+                            "field_lattice_calibrated",
+                            physical_args.model_dump(mode="json"),
+                            vdb_path=vdb_path,
+                            mesh_path=mesh_path,
+                            clip_mesh_arrays_path=clip_mesh,
+                        )
+                        mesh_evidence = openvdb_adapter.mesh_to_preview(mesh_path, preview_path)
+                        if not mesh_evidence["watertight"]:
+                            raise EngineError(
+                                "calibration_failed", "Lattice extraction is not closed"
+                            )
+                        achieved = mesh_evidence["volume_mm3"] / measurements["clip_volume_mm3"]
+                        measurements["measured_relative_density"] = achieved
+                        if (
+                            physical_args.relative_density is not None
+                            and abs(achieved - physical_args.relative_density)
+                            > physical_args.density_tolerance
+                        ):
+                            raise EngineError(
+                                "calibration_failed",
+                                "Measured lattice density misses the requested tolerance; reduce voxel_size",
+                            )
+                        measurements["density_tolerance"] = physical_args.density_tolerance
+                        output_representation = "openvdb_level_set"
+                        object_id = created_object_id or self._id("obj")
+                        recorded = physical_args.model_dump(mode="json", exclude={"backend"})
+                    else:
+                        lattice_args = FieldLatticeArguments.model_validate(arguments)
+                        clip_mesh = temporary / "clip-box.npz"
+                        openvdb_adapter.create_clip_box_arrays(lattice_args.size, clip_mesh)
+                        parameters = {
+                            "family": lattice_args.family,
+                            "size_mm": lattice_args.size,
+                            "cell_size_mm": lattice_args.cell_size,
+                            "voxel_size_mm": lattice_args.voxel_size,
+                            "surface_threshold": lattice_args.surface_threshold,
+                            "density_gradient": lattice_args.density_gradient,
+                            "orientation_deg": lattice_args.orientation_deg,
+                        }
+                        measurements = openvdb_adapter.run(
+                            "field_lattice",
+                            parameters,
+                            vdb_path=vdb_path,
+                            mesh_path=mesh_path,
+                            clip_mesh_arrays_path=clip_mesh,
+                        )
+                        openvdb_adapter.mesh_to_preview(mesh_path, preview_path)
+                        output_representation = "openvdb_level_set"
+                        object_id = created_object_id or self._id("obj")
+                        recorded = lattice_args.model_dump(mode="json", exclude={"backend"})
                 elif name == "geometry.field_from_mesh":
                     conversion_args = FieldFromMeshArguments.model_validate(arguments)
                     source = next(
@@ -889,7 +1031,11 @@ class Engine:
                             request.workspace_id, source["field_artifact_id"]
                         ),
                     )
-                    measurements = validate_mesh(extracted, preview_path, mesh_path)
+                    measurements = {
+                        **measurements,
+                        **validate_mesh(extracted, preview_path, mesh_path),
+                        "conversion_backend": "openvdb",
+                    }
                     output_representation = "manifold_mesh"
                     object_id = created_object_id or self._id("obj")
                     recorded = {
@@ -899,7 +1045,13 @@ class Engine:
                     }
             except ValidationError as exc:
                 raise EngineError("invalid_input", str(exc), operation.id) from exc
-            except (BackendFailure, OpenVDBBackendFailure, OSError, ValueError) as exc:
+            except (
+                BackendFailure,
+                OccBackendFailure,
+                OpenVDBBackendFailure,
+                OSError,
+                ValueError,
+            ) as exc:
                 raise EngineError("backend_failure", str(exc), operation.id) from exc
 
             if target is None and len(objects) >= MAX_WORKSPACE_OBJECTS:
@@ -914,6 +1066,10 @@ class Engine:
                     ("model/obj", ".obj", mesh_path.read_bytes()),
                     ("model/gltf-binary", ".glb", preview_path.read_bytes()),
                 ]
+            if source_upload is not None:
+                # The exact uploaded bytes remain managed independently of the canonical mesh.
+                source_type, source_extension, source_data = source_upload
+                payloads.append((source_type, ".source" + source_extension, source_data))
             published: list[tuple[str, str, str, int]] = []
             ids_by_extension: dict[str, str] = {}
             for media_type, extension, data in payloads:
@@ -942,6 +1098,15 @@ class Engine:
                 "preview_artifact_id": ids_by_extension[".glb"],
                 "measurements": measurements,
             }
+            if source_upload is not None:
+                updated["source_artifact_id"] = ids_by_extension[".source" + source_upload[1]]
+                recorded["source_artifact_id"] = updated["source_artifact_id"]
+                original_arguments = {
+                    "format": recorded["format"],
+                    "source_unit": recorded["source_unit"],
+                    "source_up_axis": recorded["source_up_axis"],
+                    "source_artifact_id": updated["source_artifact_id"],
+                }
             if output_representation == "openvdb_level_set":
                 updated["field_artifact_id"] = ids_by_extension[".vdb"]
                 updated.pop("mesh_artifact_id", None)

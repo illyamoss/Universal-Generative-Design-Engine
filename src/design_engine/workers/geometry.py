@@ -1,11 +1,13 @@
 """One native operation per subprocess; JSON enters and leaves on standard streams."""
 
+import io
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
 import manifold3d  # type: ignore[import-not-found]  # Native extension has no typing stubs.
+import numpy as np
 import trimesh
 
 
@@ -87,6 +89,35 @@ def main() -> None:
             solid = manifold3d.Manifold.batch_boolean([target, tool], modes[request["mode"]])
             if solid.status() != manifold3d.Error.NoError:
                 raise ValueError(f"Manifold Boolean failed: {solid.status()}")
+            result = write_mesh(solid, mesh_path, preview_path)
+        elif request.get("operation") == "import_mesh":
+            source_path = Path(request["source_path"])
+            if source_path.stat().st_size > 16 * 1024 * 1024:
+                raise ValueError("Mesh upload exceeds sixteen MiB")
+            imported = trimesh.load(
+                io.BytesIO(source_path.read_bytes()),
+                file_type=source_path.suffix[1:],
+                force="mesh",
+                process=True,
+                skip_materials=True,
+                resolver={},
+            )
+            if not isinstance(imported, trimesh.Trimesh) or len(imported.faces) > 2_000_000:
+                raise ValueError("Mesh upload is invalid or exceeds two million triangles")
+            if request.get("source_up_axis", "Z") == "Y":
+                imported.apply_transform(
+                    np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=float)
+                )
+            if request["source_unit"] == "m":
+                imported.vertices *= 1000
+            if (
+                not np.isfinite(imported.vertices).all()
+                or np.max(np.abs(imported.vertices)) > 10000
+            ):
+                raise ValueError("Imported mesh must have finite coordinates within 10000 mm")
+            canonical = mesh_path.with_name("import-source.obj")
+            canonical.write_text(str(imported.export(file_type="obj")), encoding="utf-8")
+            solid = mesh_from_path(str(canonical))
             result = write_mesh(solid, mesh_path, preview_path)
         elif request.get("operation") == "validate_mesh":
             solid = mesh_from_path(request["source_path"])

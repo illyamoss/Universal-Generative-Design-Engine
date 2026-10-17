@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -47,15 +48,24 @@ def run(
     environment = dict(os.environ)
     python = environment.get("UGDE_OPENVDB_PYTHON", str(default_python))
     try:
-        completed = subprocess.run(
+        with subprocess.Popen(
             [python, str(worker)],
-            input=json.dumps(request),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            capture_output=True,
-            timeout=90,
             env=environment,
-            check=False,
-        )
+            start_new_session=True,
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(json.dumps(request), timeout=90)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+                raise
+            completed = subprocess.CompletedProcess(
+                process.args, process.returncode, stdout, stderr
+            )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise BackendFailure(f"OpenVDB worker could not complete: {exc}") from exc
     if completed.returncode != 0:
@@ -101,7 +111,7 @@ def create_clip_box_arrays(size_mm: tuple[float, float, float], output: Path) ->
     np.savez(output, vertices=mesh.vert_properties[:, :3], faces=mesh.tri_verts)
 
 
-def mesh_to_preview(mesh_path: Path, preview_path: Path) -> None:
+def mesh_to_preview(mesh_path: Path, preview_path: Path) -> dict[str, Any]:
     loaded = trimesh.load(mesh_path, force="mesh", process=False)
     if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
         raise BackendFailure("Surface extraction produced no triangle mesh")
@@ -114,3 +124,4 @@ def mesh_to_preview(mesh_path: Path, preview_path: Path) -> None:
     if not isinstance(exported, bytes):
         raise BackendFailure("GLB writer did not return binary data")
     preview_path.write_bytes(exported)
+    return {"volume_mm3": abs(float(loaded.volume)), "watertight": bool(loaded.is_watertight)}

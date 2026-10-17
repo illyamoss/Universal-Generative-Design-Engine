@@ -16,7 +16,7 @@ Adapters translate registered operation inputs to native library calls and retur
 
 ## Mesh and field operation scope
 
-The registered operations, mesh resolution semantics, field sign convention, clipping and resource ceilings are specified in [22](22-mesh-field-modeling.md). Manifold mesh objects retain a millimeter OBJ source artifact; their meter-based GLB is a preview. OpenVDB level sets retain the VDB grid as source and use a derived GLB preview. Mesh and field conversions create a new representation and preserve the source object. Mesh booleans accept only closed Manifold-compatible meshes. Field booleans require equal voxel sizes and world-space grid origins. The current Python binding does not expose OpenVDB's level-set reinitialization filters; CSG and smooth-blend results are marked approximate and are not promised to be exact signed-distance fields.
+The registered operations, mesh resolution semantics, field sign convention, clipping and resource ceilings are specified in [22](22-mesh-field-modeling.md). Manifold mesh objects retain a millimeter OBJ source artifact; their meter-based GLB is a preview. OpenVDB level sets retain the VDB grid as source and use a derived GLB preview. Mesh and field conversions create a new representation and preserve the source object. Mesh booleans accept only closed Manifold-compatible meshes. Field booleans require equal voxel sizes and world-space grid origins. [Spec 23](23-physical-lattices-and-field-distance.md) adds physical sheet-lattice thickness/density, managed solid-mesh import, explicit CAD tessellation and sign-preserving field reinitialization. CSG and smooth-blend results remain approximate until explicitly reinitialized for distance-sensitive operations.
 
 ## Common operation behavior
 

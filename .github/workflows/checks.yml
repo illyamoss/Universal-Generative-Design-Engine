@@ -72,6 +72,12 @@ jobs:
           miniforge-version: latest
       - name: Install locked OpenVDB worker
         run: conda create --yes --prefix .data/native-workers/openvdb --file worker-envs/openvdb/conda-osx-arm64.lock
+      - name: Build and check native OpenVDB binding
+        run: |
+          .data/native-workers/openvdb/bin/clang-format --dry-run --Werror worker-envs/openvdb/rebuild.cpp
+          .data/native-workers/openvdb/bin/python worker-envs/openvdb/build.py
+      - name: Install locked CAD conversion worker
+        run: conda create --yes --prefix .data/native-workers/opencascade --file worker-envs/opencascade/conda-osx-arm64.lock
       - uses: actions/setup-python@v6
         with:
           python-version: '3.14'
@@ -84,7 +90,8 @@ jobs:
         env:
           UGDE_OPENVDB_PYTHON: .data/native-workers/openvdb/bin/python
           UGDE_REQUIRE_OPENVDB: '1'
-        run: .venv/bin/pytest -q tests/test_mesh_fields.py
+          UGDE_REQUIRE_OCC: '1'
+        run: .venv/bin/pytest -q tests/test_mesh_fields.py tests/test_mesh_completion.py
 
   viewer:
     runs-on: ubuntu-latest

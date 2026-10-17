@@ -73,3 +73,18 @@ def validate_mesh(source: Path, output: Path, mesh_output: Path) -> dict[str, An
         },
         output,
     )
+
+
+def import_mesh(
+    source: Path, source_unit: str, output: Path, mesh_output: Path, source_up_axis: str = "Z"
+) -> dict[str, Any]:
+    return _request(
+        {
+            "operation": "import_mesh",
+            "source_path": str(source),
+            "source_unit": source_unit,
+            "source_up_axis": source_up_axis,
+            "mesh_path": str(mesh_output),
+        },
+        output,
+    )

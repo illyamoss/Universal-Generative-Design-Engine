@@ -25,6 +25,7 @@ An MCP-controlled 3D creation and engineering system for objects, organic forms,
 - [CAD profile loft slice](docs/specifications/20-cad-profile-lofts.md)
 - [Advanced CAD features](docs/specifications/21-advanced-cad.md)
 - [Mesh and field modeling](docs/specifications/22-mesh-field-modeling.md)
+- [Physical lattices, mesh interchange and field distance](docs/specifications/23-physical-lattices-and-field-distance.md)
 - [Reusable patterned-pocket operations](docs/recipes/patterned-pockets.json)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)
@@ -76,3 +77,12 @@ conda create --prefix .data/native-workers/opencascade --file worker-envs/openca
 ```
 
 The isolated OpenVDB 13.1 worker has a separate Python environment and committed macOS ARM64 explicit lock. Recreate it with `conda create --prefix .data/native-workers/openvdb --file worker-envs/openvdb/conda-osx-arm64.lock`, then run its real-library integration tests with `UGDE_OPENVDB_PYTHON=.data/native-workers/openvdb/bin/python UGDE_REQUIRE_OPENVDB=1 .venv/bin/pytest -q tests/test_mesh_fields.py`.
+
+Physical lattice walls/global density, managed STL/OBJ/PLY/GLB solid imports, CAD tessellation, sign-preserving field reinitialization and distance-gated offsets are specified in [23](docs/specifications/23-physical-lattices-and-field-distance.md). After recreating the locked OpenVDB environment, build its thin native CSG/distance executable before starting the server:
+
+```sh
+.data/native-workers/openvdb/bin/python worker-envs/openvdb/build.py
+UGDE_REQUIRE_OPENVDB=1 .venv/bin/pytest -q tests/test_mesh_fields.py tests/test_mesh_completion.py
+```
+
+The native build requires a C++17 Clang toolchain; its libraries, development headers and clang-format are pinned in the worker lock. Only the ignored worker environment receives compiled binaries.

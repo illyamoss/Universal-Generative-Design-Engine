@@ -8,6 +8,8 @@ from typing import Any
 
 import numpy as np
 import openvdb
+from calibrated import lattice as calibrated_lattice
+from field_tools import csg, distance_evidence, rebuild
 
 MAX_ACTIVE_VOXELS = 1_000_000
 MAX_MESH_TRIANGLES = 2_000_000
@@ -69,15 +71,44 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
     vdb_path = Path(request["vdb_path"])
     mesh_path = Path(request["mesh_path"])
     parameters = request["parameters"]
+    evidence: dict[str, Any] = {}
     if operation == "field_sphere":
         voxel = float(parameters["voxel_size_mm"])
-        center = tuple(float(value) / voxel for value in parameters["center_mm"])
+        center = tuple(float(value) for value in parameters["center_mm"])
         grid = openvdb.createLevelSetSphere(
             float(parameters["radius_mm"]),
             center=center,
             voxelSize=voxel,
             halfWidth=float(parameters["half_width_voxels"]),
         )
+    elif operation in {"field_reinitialize", "field_offset"}:
+        source = _read_grid(request["source_vdb_path"])
+        voxel = float(source.transform.voxelSize()[0])
+        if operation == "field_offset":
+            if source.metadata.get("distance_state") not in {"native", "reinitialized"}:
+                raise ValueError("Distance-sensitive offsets require a reinitialized field")
+            distance = float(parameters["distance"])
+            if abs(distance) + 2 * voxel >= source.background:
+                raise ValueError(
+                    "Offset exceeds the qualified distance band; reinitialize with a wider band"
+                )
+            source.mapAll(lambda value: value - distance)
+            half_width = 5
+        else:
+            voxel = float(parameters["voxel_size"])
+            half_width = parameters["half_width_voxels"]
+        grid = rebuild(source, voxel, half_width)
+        evidence["distance_qualification"] = distance_evidence(grid)
+    elif operation == "field_lattice_calibrated":
+        voxel = float(parameters["voxel_size"])
+        with np.load(request["clip_mesh_arrays_path"], allow_pickle=False) as arrays:
+            clip = openvdb.FloatGrid.createLevelSetFromPolygons(
+                np.ascontiguousarray(arrays["vertices"], dtype=np.float32),
+                triangles=np.ascontiguousarray(arrays["faces"], dtype=np.uint32),
+                transform=openvdb.createLinearTransform(voxelSize=voxel),
+                halfWidth=3,
+            )
+        grid, evidence = calibrated_lattice(parameters, clip)
     elif operation == "field_from_mesh":
         with np.load(request["mesh_arrays_path"], allow_pickle=False) as arrays:
             points = np.ascontiguousarray(arrays["vertices"], dtype=np.float32)
@@ -122,8 +153,11 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
                     / sharpness
                 )
 
-        grid = target.deepCopy()
-        grid.combine(tool, combine)
+        if mode in {"union", "difference", "intersection"}:
+            grid = csg(target, tool, mode)
+        else:
+            grid = target.deepCopy()
+            grid.combine(tool, combine)
     elif operation == "field_to_mesh":
         grid = _read_grid(request["source_vdb_path"])
         counts = _write_mesh(grid, mesh_path, float(parameters["adaptivity"]))
@@ -208,7 +242,15 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
         )
     else:
         raise ValueError(f"Unsupported OpenVDB operation: {operation}")
-    return _finish(grid, vdb_path, mesh_path, operation)
+    if operation in {"field_sphere", "field_from_mesh"}:
+        grid["distance_state"] = "native"
+    elif operation == "field_boolean":
+        grid["distance_state"] = "approximate"
+    return {
+        **_finish(grid, vdb_path, mesh_path, operation),
+        **evidence,
+        "distance_state": grid.metadata.get("distance_state", "unqualified"),
+    }
 
 
 def main() -> None:

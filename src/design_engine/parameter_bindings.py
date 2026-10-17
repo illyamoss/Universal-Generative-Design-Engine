@@ -33,6 +33,10 @@ def resolve(value: Any, parameters: dict[str, Any], unit: str = "1") -> tuple[An
                     "profile_x",
                     "surface_threshold",
                     "density_gradient",
+                    "relative_density",
+                    "density_tolerance",
+                    "half_width_voxels",
+                    "angular_deflection",
                 }
                 else local_unit
             )

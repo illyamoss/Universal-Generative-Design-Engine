@@ -112,3 +112,74 @@ class FieldLatticeArguments(StrictModel):
         if math.prod(dimensions) > 1_000_000:
             raise ValueError("Lattice exceeds the one million voxel evaluation limit")
         return self
+
+
+class FieldReinitializeArguments(StrictModel):
+    backend: Literal["openvdb"] = "openvdb"
+    object_id: str = Field(min_length=1)
+    voxel_size: GridSizeMm
+    half_width_voxels: int = Field(default=5, ge=3, le=32)
+    unit: Literal["mm"]
+
+
+class FieldOffsetArguments(StrictModel):
+    backend: Literal["openvdb"] = "openvdb"
+    object_id: str = Field(min_length=1)
+    distance: float = Field(ge=-1000, le=1000, allow_inf_nan=False)
+    unit: Literal["mm"]
+
+
+class MeshImportArguments(StrictModel):
+    backend: Literal["manifold3d"] = "manifold3d"
+    format: Literal["stl", "obj", "ply", "glb"]
+    data_base64: str | None = Field(default=None, min_length=1, max_length=22369624)
+    source_artifact_id: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def one_source(self) -> Self:
+        if (self.data_base64 is None) == (self.source_artifact_id is None):
+            raise ValueError("Provide exactly one of data_base64 or source_artifact_id")
+        return self
+
+    source_unit: Literal["mm", "m"]
+    source_up_axis: Literal["Y", "Z"]
+
+
+class CadToMeshArguments(StrictModel):
+    backend: Literal["opencascade"] = "opencascade"
+    object_id: str = Field(min_length=1)
+    linear_deflection: float = Field(gt=0, le=1, allow_inf_nan=False)
+    angular_deflection: float = Field(default=0.1, gt=0, le=0.5, allow_inf_nan=False)
+    unit: Literal["mm"]
+
+
+class CalibratedLatticeArguments(StrictModel):
+    backend: Literal["openvdb"] = "openvdb"
+    family: Literal["gyroid", "schwarz_p", "schwarz_d"]
+    size: tuple[LengthMm, LengthMm, LengthMm]
+    cell_size: LengthMm
+    voxel_size: GridSizeMm
+    wall_thickness: LengthMm | None = None
+    relative_density: float | None = Field(default=None, ge=0.1, le=0.8, allow_inf_nan=False)
+    density_tolerance: float = Field(default=0.05, ge=0.01, le=0.05, allow_inf_nan=False)
+    orientation_deg: tuple[float, float, float] = (0, 0, 0)
+    unit: Literal["mm"]
+
+    @model_validator(mode="after")
+    def physical_resolution(self) -> Self:
+        if (self.wall_thickness is None) == (self.relative_density is None):
+            raise ValueError("Provide exactly one of wall_thickness or relative_density")
+        if any(not math.isfinite(x) or abs(x) > 360 for x in self.orientation_deg):
+            raise ValueError("orientation_deg must be finite and within 360 degrees")
+        if self.voxel_size > self.cell_size / 12:
+            raise ValueError("Physical lattices require at least twelve voxels per cell")
+        if self.wall_thickness is not None and not (
+            4 * self.voxel_size <= self.wall_thickness <= self.cell_size / 4
+        ):
+            raise ValueError(
+                "wall_thickness must span at least four voxels and at most one quarter of a cell"
+            )
+        pad = math.ceil(self.cell_size / self.voxel_size)
+        if math.prod(math.ceil(x / self.voxel_size) + 1 + 2 * pad for x in self.size) > 1_000_000:
+            raise ValueError("Padded physical lattice exceeds one million evaluation voxels")
+        return self

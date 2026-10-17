@@ -45,12 +45,17 @@ from design_engine.contracts import (
     SphereArguments,
 )
 from design_engine.mesh_field_contracts import (
+    CadToMeshArguments,
+    CalibratedLatticeArguments,
     FieldBooleanArguments,
     FieldFromMeshArguments,
     FieldLatticeArguments,
+    FieldOffsetArguments,
+    FieldReinitializeArguments,
     FieldSphereArguments,
     FieldToMeshArguments,
     MeshBooleanArguments,
+    MeshImportArguments,
 )
 from design_engine.parameter_bindings import input_schema
 
@@ -204,6 +209,41 @@ OPERATIONS = {
     ),
     ("geometry.sphere", 1): OperationDefinition("geometry.sphere", 1, SphereArguments),
     ("geometry.cylinder", 1): OperationDefinition("geometry.cylinder", 1, CylinderArguments),
+    ("geometry.mesh_import", 1): OperationDefinition(
+        "geometry.mesh_import",
+        1,
+        MeshImportArguments,
+        backend="manifold3d",
+        representation="manifold_mesh",
+    ),
+    ("geometry.cad_to_mesh", 1): OperationDefinition(
+        "geometry.cad_to_mesh",
+        1,
+        CadToMeshArguments,
+        backend="opencascade",
+        representation="manifold_mesh",
+    ),
+    ("geometry.field_reinitialize", 1): OperationDefinition(
+        "geometry.field_reinitialize",
+        1,
+        FieldReinitializeArguments,
+        backend="openvdb",
+        representation="openvdb_level_set",
+    ),
+    ("geometry.field_offset", 1): OperationDefinition(
+        "geometry.field_offset",
+        1,
+        FieldOffsetArguments,
+        backend="openvdb",
+        representation="openvdb_level_set",
+    ),
+    ("geometry.field_lattice_calibrated", 1): OperationDefinition(
+        "geometry.field_lattice_calibrated",
+        1,
+        CalibratedLatticeArguments,
+        backend="openvdb",
+        representation="openvdb_level_set",
+    ),
     ("geometry.mesh_boolean", 1): OperationDefinition(
         "geometry.mesh_boolean", 1, MeshBooleanArguments, backend="manifold3d"
     ),

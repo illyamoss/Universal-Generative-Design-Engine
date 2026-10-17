@@ -5,3 +5,6 @@ channels:
 dependencies:
   - python=3.14
   - openvdb=13.1.0
+  - tbb-devel=2023.1.0
+  - libboost-devel=1.90.0
+  - clang-format=23.1.3
