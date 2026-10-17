@@ -138,13 +138,23 @@ class OperationDefinition:
         if self.backend == "gmsh/su2":
             qualification.update(
                 status="verified",
-                qualified_scope="single straight axis-aligned fluid volume; steady incompressible laminar flow with uniform inlet, pressure outlet and no-slip walls",
+                qualified_scope=(
+                    "internal fluid volumes with named planar ports; branching and parallel passages; "
+                    "per-inlet velocity and per-outlet gauge pressure; laminar or SA/SST "
+                    "incompressible RANS; steady or dual-time transient flow; no-slip walls"
+                ),
                 verification={
-                    "reference_case": "100 x 10 x 10 mm square duct",
+                    "reference_case": "square duct; real SU2 checks for SA, SST, transient, branches and parallel channels",
                     "reference": "fully developed square-duct Darcy friction factor f_D Re = 56.91",
                     "pressure_drop_relative_tolerance": 0.4,
                     "convergence_threshold_log10_pressure_residual": -8,
-                    "native_test": "tests/test_analysis.py::test_internal_duct_flow_matches_square_duct_pressure_drop",
+                    "native_tests": [
+                        "tests/test_analysis.py::test_internal_duct_flow_matches_square_duct_pressure_drop",
+                        "tests/test_analysis.py::test_internal_flow_turbulence_models",
+                        "tests/test_analysis.py::test_internal_flow_transient_time_domain",
+                        "tests/test_analysis.py::test_branched_internal_flow_supports_multiple_ports",
+                        "tests/test_analysis.py::test_internal_flow_accepts_multiple_fluid_volumes",
+                    ],
                 },
                 runtime={
                     "image": "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0",

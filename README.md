@@ -107,15 +107,18 @@ place 2–16 separate CAD parts from immutable reference STEP geometry.
 See [26](docs/specifications/26-prescribed-cad-assemblies.md) for units, limits, stale
 attachments and the boundary between prescribed placement and kinematic solving.
 
-Manufacturing and delivery: revision-pinned FDM closure, envelope and unsupported-overhang checks use named profiles. Unqualified wall-thickness/tool-access rules report `not_evaluated`. STL, 3MF, GLB, native CAD STEP and hybrid packages retain geometry, declared units, checksums and managed revision dependencies. See [27](docs/specifications/27-manufacturing-and-delivery.md). Install the engineering lock for the 3MF writer dependencies. SU2 fluids, optimization and broader material/contact/nonlinear models remain unimplemented.
+Manufacturing and delivery: revision-pinned FDM closure, envelope and unsupported-overhang checks use named profiles. Unqualified wall-thickness/tool-access rules report `not_evaluated`. STL, 3MF, GLB, native CAD STEP and hybrid packages retain geometry, declared units, checksums and managed revision dependencies. See [27](docs/specifications/27-manufacturing-and-delivery.md). Install the engineering lock for the 3MF writer dependencies. Optimization and broader material/contact/nonlinear models remain unimplemented.
 
 
 Engineering analysis now includes Gmsh quadratic-tetrahedron meshing, CalculiX isotropic
-static elasticity and steady conduction for individual CAD solids, plus revision-pinned
-field snapshots. Named boundary sets, SI units, signed mesh-quality checks and native
-input/output packages are retained. Actual axial-bar, heated-bar and bending fixtures
-qualify the initial scope; a successful single run does not establish mesh adequacy or
-design approval. See [28](docs/specifications/28-meshing-and-linear-analysis.md).
+static elasticity and steady conduction for individual CAD solids, plus SU2 internal
+incompressible flow over one or more CAD volumes with named multiple/angled ports, branching
+and parallel passages, laminar/SA/SST models and steady/transient modes. Revision-pinned
+fields, SI units, signed mesh-quality checks and native input/output packages are retained.
+Axial-bar, heated-bar, bending and straight-duct references qualify numerical results;
+branching, turbulence and transient fixtures exercise the real libraries and report
+convergence separately. One run does not establish mesh adequacy or design approval. See
+[28](docs/specifications/28-meshing-and-linear-analysis.md).
 
 Celery/Redis analysis jobs support submission, status, cancellation, bounded retry and
 worker-restart recovery with atomic evidence publication. Use `engine_submit_analysis`
@@ -123,5 +126,5 @@ worker-restart recovery with atomic evidence publication. Use `engine_submit_ana
 `POST /api/jobs` and its status/cancel/retry routes. The bounded synchronous convenience
 is `engine_analyze` / `POST /api/analyze`. `inspection.result_snapshot` and the existing
 MCP image aliases show solved fields with units and reject mismatched source revisions.
-See the [native worker setup](worker-envs/analysis/README.md). Browser field overlays,
-SU2, OpenMDAO and broader physics/manufacturing models remain future qualifications.
+See the [native worker setup](worker-envs/analysis/README.md). OpenMDAO optimization and
+broader physics/manufacturing models remain future qualifications.

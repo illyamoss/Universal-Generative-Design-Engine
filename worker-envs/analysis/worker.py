@@ -23,24 +23,70 @@ def mesh_geometry(arguments, fluid=False):
         gmsh.model.occ.importShapes("source.step")
         gmsh.model.occ.synchronize()
         volumes = gmsh.model.getEntities(3)
-        if len(volumes) != 1:
-            raise ValueError("Analysis requires exactly one connected CAD volume")
+        if not volumes or (not fluid and len(volumes) != 1):
+            raise ValueError(
+                "Structural and thermal analysis require one CAD volume; fluid analysis "
+                "requires at least one"
+            )
         gmsh.model.occ.dilate(volumes, 0, 0, 0, 0.001, 0.001, 0.001)
         gmsh.model.occ.synchronize()
-        gmsh.model.addPhysicalGroup(3, [volumes[0][1]], name="FLUID" if fluid else "BODY")
+        volume_tags = [tag for _, tag in volumes]
+        gmsh.model.addPhysicalGroup(3, volume_tags, name="FLUID" if fluid else "BODY")
         boundary = gmsh.model.getBoundary(volumes, oriented=False)
+        faces_by_volume = {
+            tag: {
+                face_tag
+                for dimension, face_tag in gmsh.model.getBoundary([(3, tag)], oriented=False)
+                if dimension == 2
+            }
+            for tag in volume_tags
+        }
         regions = {}
         selected_faces = set()
         for region in arguments["regions"]:
-            axis = "xyz".index(region["axis"])
-            coordinate = region["coordinate_mm"] * 0.001
             tolerance = region["tolerance_mm"] * 0.001
             faces = []
             for dimension, tag in boundary:
                 box = gmsh.model.getBoundingBox(dimension, tag)
-                if (
-                    abs(box[axis] - coordinate) <= tolerance
-                    and abs(box[axis + 3] - coordinate) <= tolerance
+                if region.get("axis") is not None:
+                    axis = "xyz".index(region["axis"])
+                    coordinate = region["coordinate_mm"] * 0.001
+                    if (
+                        abs(box[axis] - coordinate) <= tolerance
+                        and abs(box[axis + 3] - coordinate) <= tolerance
+                    ):
+                        faces.append(tag)
+                    continue
+                target_normal = np.asarray(region["normal"], dtype=float)
+                target_normal /= np.linalg.norm(target_normal)
+                lower, upper = gmsh.model.getParametrizationBounds(dimension, tag)
+                samples = [
+                    [lower[0] + (upper[0] - lower[0]) * u, lower[1] + (upper[1] - lower[1]) * v]
+                    for u in (0.25, 0.5, 0.75)
+                    for v in (0.25, 0.5, 0.75)
+                ]
+                sample_points = [
+                    np.asarray(gmsh.model.getValue(dimension, tag, uv), dtype=float)
+                    for uv in samples
+                ]
+                sample_normals = []
+                for uv in samples:
+                    normal = np.asarray(gmsh.model.getNormal(tag, uv), dtype=float)
+                    norm = float(np.linalg.norm(normal))
+                    if norm == 0:
+                        sample_normals = []
+                        break
+                    sample_normals.append(normal / norm)
+                if not sample_normals or any(
+                    abs(float(np.dot(normal, target_normal))) < 1 - 1e-8
+                    for normal in sample_normals
+                ):
+                    continue
+                center = np.asarray(gmsh.model.occ.getCenterOfMass(dimension, tag))
+                point = np.asarray(region["point_mm"], dtype=float) * 0.001
+                if abs(float(np.dot(center - point, target_normal))) <= tolerance and all(
+                    abs(float(np.dot(sample - point, target_normal))) <= tolerance
+                    for sample in sample_points
                 ):
                     faces.append(tag)
             if len(faces) != region["expected_faces"]:
@@ -57,6 +103,16 @@ def mesh_geometry(arguments, fluid=False):
                 "face_count": len(faces),
             }
         if fluid:
+            for volume_faces in faces_by_volume.values():
+                volume_roles = {
+                    region["definition"]["role"]
+                    for region in regions.values()
+                    if volume_faces.intersection(region["face_tags"])
+                }
+                if not {"inlet", "outlet"} <= volume_roles:
+                    raise ValueError(
+                        "Each fluid volume requires at least one named inlet and outlet"
+                    )
             walls = [
                 tag for dimension, tag in boundary if dimension == 2 and tag not in selected_faces
             ]
@@ -229,42 +285,106 @@ def solve(mesh, arguments, structural):
 
 
 def solve_fluid(arguments):
-    velocity = np.asarray(arguments["inlet_velocity_m_s"], dtype=float)
-    speed = float(np.linalg.norm(velocity))
-    direction = velocity / speed
-    config = f"""SOLVER= INC_NAVIER_STOKES
-MATH_PROBLEM= DIRECT
-RESTART_SOL= NO
-INC_DENSITY_INIT= {arguments["density_kg_m3"]:.16g}
-INC_VELOCITY_INIT= ( {velocity[0]:.16g}, {velocity[1]:.16g}, {velocity[2]:.16g} )
-INC_NONDIM= DIMENSIONAL
-INC_INLET_TYPE= VELOCITY_INLET
-INC_OUTLET_TYPE= PRESSURE_OUTLET
-VISCOSITY_MODEL= CONSTANT_VISCOSITY
-MU_CONSTANT= {arguments["dynamic_viscosity_pa_s"]:.16g}
-MARKER_HEATFLUX= ( wall, 0.0 )
-MARKER_INLET= ( inlet, 0.0, {speed:.16g}, {direction[0]:.16g}, {direction[1]:.16g}, {direction[2]:.16g} )
-MARKER_OUTLET= ( outlet, {arguments["outlet_pressure_pa"]:.16g} )
-MARKER_PLOTTING= ( wall, inlet, outlet )
-MARKER_MONITORING= ( wall )
-NUM_METHOD_GRAD= GREEN_GAUSS
-CONV_NUM_METHOD_FLOW= FDS
-CFL_NUMBER= 50.0
-ITER= {arguments["maximum_iterations"]}
-CONV_FIELD= RMS_PRESSURE
-CONV_RESIDUAL_MINVAL= -8
-CONV_STARTITER= 10
-HISTORY_OUTPUT= ( ITER, RMS_PRESSURE )
-MUSCL_FLOW= YES
-SLOPE_LIMITER_FLOW= NONE
-MESH_FILENAME= mesh.su2
-MESH_FORMAT= SU2
-TABULAR_FORMAT= CSV
-CONV_FILENAME= history
-SOLUTION_FILENAME= flow
-VOLUME_FILENAME= flow
-OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )
-"""
+    inlets = [region for region in arguments["regions"] if region["role"] == "inlet"]
+    outlets = [region for region in arguments["regions"] if region["role"] == "outlet"]
+    turbulence_model = arguments["turbulence_model"]
+    inlet_markers = []
+    turbulence_markers = []
+    for inlet in inlets:
+        velocity = np.asarray(inlet["velocity_m_s"], dtype=float)
+        speed = float(np.linalg.norm(velocity))
+        direction = velocity / speed
+        inlet_markers.extend(
+            [
+                inlet["name"],
+                "0.0",
+                f"{speed:.16g}",
+                *(f"{component:.16g}" for component in direction),
+            ]
+        )
+        turbulence_markers.extend([inlet["name"]])
+        if turbulence_model == "SA":
+            turbulence_markers.append(f"{inlet['turbulent_to_laminar_viscosity_ratio']:.16g}")
+        elif turbulence_model == "SST":
+            turbulence_markers.extend(
+                [
+                    f"{inlet['turbulence_intensity']:.16g}",
+                    f"{inlet['turbulent_to_laminar_viscosity_ratio']:.16g}",
+                ]
+            )
+    outlet_markers = [
+        item for outlet in outlets for item in (outlet["name"], f"{outlet['pressure_pa']:.16g}")
+    ]
+    transient = arguments.get("transient")
+    solver = "INC_NAVIER_STOKES" if turbulence_model == "none" else "INC_RANS"
+    initial_velocity = arguments.get("initial_velocity_m_s")
+    if initial_velocity is None:
+        initial_velocity = (
+            [0.0, 0.0, 0.0]
+            if transient and turbulence_model == "none"
+            else inlets[0]["velocity_m_s"]
+        )
+    velocity_init = ", ".join(f"{component:.16g}" for component in initial_velocity)
+    markers = ["wall", *(region["name"] for region in inlets + outlets)]
+    configuration = [
+        f"SOLVER= {solver}",
+        "MATH_PROBLEM= DIRECT",
+        "RESTART_SOL= NO",
+        f"INC_DENSITY_INIT= {arguments['density_kg_m3']:.16g}",
+        f"INC_VELOCITY_INIT= ( {velocity_init} )",
+        "INC_NONDIM= DIMENSIONAL",
+        f"INC_INLET_TYPE= {' '.join(['VELOCITY_INLET'] * len(inlets))}",
+        f"INC_OUTLET_TYPE= {' '.join(['PRESSURE_OUTLET'] * len(outlets))}",
+        "VISCOSITY_MODEL= CONSTANT_VISCOSITY",
+        f"MU_CONSTANT= {arguments['dynamic_viscosity_pa_s']:.16g}",
+        "MARKER_HEATFLUX= ( wall, 0.0 )",
+        f"MARKER_INLET= ( {', '.join(inlet_markers)} )",
+        f"MARKER_OUTLET= ( {', '.join(outlet_markers)} )",
+        f"MARKER_PLOTTING= ( {', '.join(markers)} )",
+        f"MARKER_MONITORING= ( {', '.join(['wall', *(region['name'] for region in outlets)])} )",
+        "NUM_METHOD_GRAD= GREEN_GAUSS",
+        "CONV_NUM_METHOD_FLOW= FDS",
+        f"CFL_NUMBER= {arguments['cfl_number']:.16g}",
+        "CONV_FIELD= RMS_PRESSURE",
+        "CONV_RESIDUAL_MINVAL= -8",
+        "CONV_STARTITER= 10",
+        "HISTORY_OUTPUT= ( TIME_ITER, INNER_ITER, RMS_PRESSURE )"
+        if transient
+        else "HISTORY_OUTPUT= ( ITER, RMS_PRESSURE )",
+        "MUSCL_FLOW= YES",
+        f"SLOPE_LIMITER_FLOW= {arguments['slope_limiter']}",
+        "MESH_FILENAME= mesh.su2",
+        "MESH_FORMAT= SU2",
+        "VOLUME_OUTPUT= SOLUTION, PRIMITIVE",
+        "TABULAR_FORMAT= CSV",
+        "CONV_FILENAME= history",
+        "SOLUTION_FILENAME= flow",
+        "VOLUME_FILENAME= flow",
+        "OUTPUT_WRT_FREQ= 1",
+        "WRT_VOLUME_OVERWRITE= YES",
+        "OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )",
+    ]
+    if turbulence_model != "none":
+        configuration.extend(
+            [
+                f"KIND_TURB_MODEL= {turbulence_model}",
+                "SST_OPTIONS= V2003m" if turbulence_model == "SST" else "SA_OPTIONS= NONE",
+                f"MARKER_INLET_TURBULENT= ( {', '.join(turbulence_markers)} )",
+            ]
+        )
+    if transient:
+        configuration.extend(
+            [
+                "TIME_DOMAIN= YES",
+                "TIME_MARCHING= DUAL_TIME_STEPPING-1ST_ORDER",
+                f"TIME_STEP= {transient['time_step_s']:.16g}",
+                f"TIME_ITER= {transient['time_steps']}",
+                f"INNER_ITER= {transient['inner_iterations']}",
+            ]
+        )
+    else:
+        configuration.extend(["TIME_DOMAIN= NO", f"ITER= {arguments['maximum_iterations']}"])
+    config = "\n".join(configuration) + "\n"
     Path("analysis.cfg").write_text(config)
     try:
         process = subprocess.run(
@@ -285,7 +405,17 @@ OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )
     if process.returncode != 0:
         raise ValueError("SU2 did not complete a valid solution; inspect solver.log")
     history_path = Path("history.csv")
-    flow_path = Path("flow.vtk")
+    if transient:
+        flow_paths = sorted(
+            Path(".").glob("flow_*.vtk"),
+            key=lambda path: int(path.stem.removeprefix("flow_")),
+        )
+        flow_path = flow_paths[-1] if flow_paths else Path("flow.vtk")
+        if len(flow_paths) != transient["time_steps"]:
+            raise ValueError("SU2 did not write one volume solution for every requested time step")
+    else:
+        flow_paths = []
+        flow_path = Path("flow.vtk")
     if not history_path.is_file() or not flow_path.is_file():
         raise ValueError("SU2 completed without its required history and volume fields")
     with history_path.open(newline="") as stream:
@@ -305,13 +435,55 @@ OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )
     residual = float(history[-1][residual_key])
     if not math.isfinite(residual):
         raise ValueError("SU2 returned a nonfinite pressure residual")
+    transient = arguments.get("transient")
+    time_steps_completed = None
+    if transient:
+        time_key = next(
+            (name for name in history[-1] if name.strip().strip('"').casefold() == "time_iter"),
+            None,
+        )
+        if time_key is None:
+            raise ValueError("SU2 history is missing transient time iteration identity")
+        indexes = {int(float(row[time_key])) for row in history if row.get(time_key, "").strip()}
+        time_steps_completed = len(indexes)
+        if (
+            time_steps_completed != transient["time_steps"]
+            or max(indexes, default=-1) - min(indexes, default=0) + 1 != transient["time_steps"]
+        ):
+            raise ValueError("SU2 stopped before completing all requested physical time steps")
     output = meshio.read(flow_path)
     if not {"Pressure", "Velocity"} <= output.point_data.keys():
         raise ValueError("SU2 volume solution is missing pressure or velocity")
     if len(output.points) == 0 or not np.isfinite(output.points).all():
         raise ValueError("SU2 volume solution contains invalid mesh coordinates")
+    unit_by_field = {
+        "pressure": "Pa",
+        "velocity": "m/s",
+        "nutilde": "m²/s",
+        "tke": "m²/s²",
+        "turbkinenergy": "m²/s²",
+        "dissipation": "1/s",
+        "omega": "1/s",
+        "eddyviscosity": "Pa·s",
+    }
     fields = {}
-    for name, unit in (("Pressure", "Pa"), ("Velocity", "m/s")):
+    available = {
+        name.casefold().replace("_", "").replace(" ", ""): name for name in output.point_data
+    }
+    expected_turbulence = {
+        "SA": {"nutilde"},
+        "SST": {"turbkinenergy", "omega"},
+    }.get(arguments["turbulence_model"], set())
+    canonical_names = set(available)
+    if not expected_turbulence <= canonical_names:
+        raise ValueError(
+            "SU2 volume solution is missing selected turbulence fields; "
+            f"available: {sorted(output.point_data.keys())}"
+        )
+    for canonical, unit in unit_by_field.items():
+        if canonical not in available:
+            continue
+        name = available[canonical]
         array = np.asarray(output.point_data[name])
         if not np.isfinite(array).all():
             raise ValueError(f"SU2 field {name} contains nonfinite values")
@@ -324,9 +496,21 @@ OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )
     meshio.write("results.vtu", output)
     return {
         "solver_completion": "completed",
-        "convergence": "converged" if residual <= -8 else "not_converged",
+        "convergence": (
+            "time_domain_completed"
+            if transient
+            else "converged"
+            if residual <= -8
+            else "not_converged"
+        ),
         "iterations": len(history),
         "final_log10_pressure_residual": residual,
+        "flow_regime": "transient" if transient else "steady",
+        "turbulence_model": arguments["turbulence_model"],
+        "time_steps_completed": time_steps_completed,
+        "physical_time_s": (
+            transient["time_step_s"] * transient["time_steps"] if transient else None
+        ),
         "fields": fields,
         "field_recovery": "SU2 finite-volume solution at mesh points",
     }

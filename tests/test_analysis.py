@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import zipfile
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from test_cad_import import native_python  # noqa: F401
 from test_inspection import box
-from test_mesh_fields import start
+from test_mesh_fields import execute, start
 
 from design_engine.analysis_contracts import AnalysisRequest, StructuralArguments
 from design_engine.api.server import build_app
@@ -353,6 +354,302 @@ def test_internal_duct_flow_matches_square_duct_pressure_drop(tmp_path):
     assert (
         engine.artifact(workspace, image_output["artifact_id"]).read_bytes().startswith(b"\x89PNG")
     )
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+@pytest.mark.parametrize("model", ["SA", "SST"])
+def test_internal_flow_turbulence_models(tmp_path, model):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    identity = made["outputs"]["duct"]["object_id"]
+    args = internal_fluid(identity, size=5)
+    args["turbulence_model"] = model
+    args["dynamic_viscosity_pa_s"] = 0.001
+    result = engine.analyze(
+        request(workspace, made["result_revision"], "analysis.fluid_internal", args, key=model)
+    )
+
+    assert result["status"] == "succeeded", json.dumps(result, indent=2)
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    assert evidence["solver_completion"] == "completed"
+    assert evidence["turbulence_model"] == model
+    configuration = engine.artifact(
+        workspace, result["outputs"]["result"]["input_artifact_id"]
+    ).read_text()
+    assert "SOLVER= INC_RANS" in configuration
+    assert f"KIND_TURB_MODEL= {model}" in configuration
+    marker = (
+        "MARKER_INLET_TURBULENT= ( inlet, 10 )"
+        if model == "SA"
+        else "MARKER_INLET_TURBULENT= ( inlet, 0.05, 10 )"
+    )
+    assert marker in configuration
+    assert np.isfinite(evidence["fields"]["Velocity"]["maximum"]).all()
+    import pyvista as pv
+
+    fields = pv.read(engine.artifact(workspace, result["outputs"]["result"]["result_artifact_id"]))
+    available = {name.casefold().replace("_", ""): name for name in fields.point_data}
+    required = {"nutilde"} if model == "SA" else {"turbkinenergy", "omega"}
+    assert required <= available.keys(), sorted(fields.point_data.keys())
+    assert all(np.isfinite(fields.point_data[available[name]]).all() for name in required)
+    reported = {
+        name.casefold().replace("_", ""): descriptor
+        for name, descriptor in evidence["fields"].items()
+    }
+    assert required <= reported.keys()
+    expected_units = {
+        "nutilde": "m²/s",
+        "turbkinenergy": "m²/s²",
+        "omega": "1/s",
+    }
+    assert all(reported[name]["unit"] == expected_units[name] for name in required)
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+@pytest.mark.parametrize("turbulence_model", ["none", "SST"])
+def test_internal_flow_transient_time_domain(tmp_path, turbulence_model):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    identity = made["outputs"]["duct"]["object_id"]
+    args = internal_fluid(identity, size=5)
+    args["transient"] = {"time_step_s": 0.001, "time_steps": 3, "inner_iterations": 20}
+    args["turbulence_model"] = turbulence_model
+    if turbulence_model != "none":
+        args["dynamic_viscosity_pa_s"] = 0.001
+    args.pop("inlet_velocity_m_s")
+    args.pop("outlet_pressure_pa")
+    args["regions"][0]["velocity_m_s"] = [1, 0, 0]
+    result = engine.analyze(
+        request(
+            workspace,
+            made["result_revision"],
+            "analysis.fluid_internal",
+            args,
+            key="transient-" + turbulence_model,
+        )
+    )
+
+    assert result["status"] == "succeeded", json.dumps(result, indent=2)
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    assert evidence["solver_completion"] == "completed"
+    assert evidence["flow_regime"] == "transient"
+    assert evidence["turbulence_model"] == turbulence_model
+    assert evidence["convergence"] == "time_domain_completed"
+    assert evidence["time_steps_completed"] == 3
+    assert evidence["physical_time_s"] == pytest.approx(0.003)
+    configuration = engine.artifact(
+        workspace, result["outputs"]["result"]["input_artifact_id"]
+    ).read_text()
+    assert "TIME_DOMAIN= YES" in configuration
+    assert "TIME_MARCHING= DUAL_TIME_STEPPING-1ST_ORDER" in configuration
+    assert "TIME_ITER= 3" in configuration
+    if turbulence_model != "none":
+        assert "SOLVER= INC_RANS" in configuration
+        assert "KIND_TURB_MODEL= SST" in configuration
+    with zipfile.ZipFile(engine.artifact(workspace, output["package_artifact_id"])) as package:
+        names = set(package.namelist())
+    assert {"flow_00000.vtk", "flow_00001.vtk", "flow_00002.vtk"} <= names
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_branched_internal_flow_supports_multiple_ports(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    main = box(engine, workspace, revision, "main", [100, 10, 10])
+    branch = box(engine, workspace, main["result_revision"], "branch", [10, 20, 10])
+    branch_id = branch["outputs"]["branch"]["object_id"]
+    placed = execute(
+        engine,
+        workspace,
+        branch["result_revision"],
+        "place-branch",
+        {
+            "id": "place-branch",
+            "name": "geometry.cad_translate",
+            "version": 1,
+            "arguments": {
+                "object_id": branch_id,
+                "translation": {"value": [45, 10, 0], "unit": "mm"},
+            },
+        },
+    )
+    branch_angle = math.radians(20)
+    rotated = execute(
+        engine,
+        workspace,
+        placed["result_revision"],
+        "rotate-branch",
+        {
+            "id": "rotate-branch",
+            "name": "geometry.cad_rotate",
+            "version": 1,
+            "arguments": {
+                "object_id": placed["outputs"]["place-branch"]["object_id"],
+                "axis": [0, 0, 1],
+                "pivot": {"value": [50, 10, 5], "unit": "mm"},
+                "angle": {"value": 20, "unit": "deg"},
+            },
+        },
+    )
+    fused = execute(
+        engine,
+        workspace,
+        rotated["result_revision"],
+        "fuse-branch",
+        {
+            "id": "fuse-branch",
+            "name": "geometry.cad_boolean",
+            "version": 1,
+            "arguments": {
+                "target_id": main["outputs"]["main"]["object_id"],
+                "tool_id": rotated["outputs"]["rotate-branch"]["object_id"],
+                "mode": "union",
+            },
+        },
+    )
+    identity = fused["outputs"]["fuse-branch"]["object_id"]
+    args = internal_fluid(identity, size=5)
+    args["cfl_number"] = 5
+    args["slope_limiter"] = "VENKATAKRISHNAN"
+    args.pop("inlet_velocity_m_s")
+    args.pop("outlet_pressure_pa")
+    args["regions"] = [
+        {
+            "name": "inlet",
+            "role": "inlet",
+            "axis": "x",
+            "coordinate_mm": 0,
+            "velocity_m_s": [1, 0, 0],
+        },
+        {
+            "name": "outlet_main",
+            "role": "outlet",
+            "axis": "x",
+            "coordinate_mm": 100,
+            "pressure_pa": 0,
+        },
+        {
+            "name": "outlet_branch",
+            "role": "outlet",
+            "normal": [-math.sin(branch_angle), math.cos(branch_angle), 0],
+            "point_mm": [
+                50 - math.sin(branch_angle) * 20,
+                10 + math.cos(branch_angle) * 20,
+                5,
+            ],
+            "pressure_pa": 0,
+        },
+    ]
+    result = engine.analyze(
+        request(workspace, fused["result_revision"], "analysis.fluid_internal", args, key="branch")
+    )
+
+    assert result["status"] == "succeeded", json.dumps(result, indent=2)
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    assert evidence["solver_completion"] == "completed"
+    assert evidence["convergence"] == "not_converged"
+    assert {"inlet", "outlet_main", "outlet_branch", "wall"} <= evidence["mesh"]["regions"].keys()
+    assert evidence["fields"]["Velocity"]["unit"] == "m/s"
+    import pyvista as pv
+
+    grid = pv.read(engine.artifact(workspace, output["result_artifact_id"]))
+    branch_normal = np.array([-math.sin(branch_angle), math.cos(branch_angle), 0])
+    branch_point = (
+        np.array([50 - math.sin(branch_angle) * 20, 10 + math.cos(branch_angle) * 20, 5]) / 1000
+    )
+    branch_port = np.isclose(
+        grid.points @ branch_normal, branch_point @ branch_normal, atol=1e-8, rtol=0
+    )
+    assert branch_port.any()
+    # Positive normal velocity at the angled outlet confirms flow reaches its port.
+    assert float((grid.point_data["Velocity"][branch_port] @ branch_normal).mean()) > 0
+    assert np.linalg.norm(grid.point_data["Velocity"], axis=1).max() < 5
+    configuration = engine.artifact(workspace, output["input_artifact_id"]).read_text()
+    assert "outlet_main" in configuration and "outlet_branch" in configuration
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_internal_flow_accepts_multiple_fluid_volumes(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    first = box(engine, workspace, revision, "channel-a", [100, 10, 10])
+    second = box(engine, workspace, first["result_revision"], "channel-b", [100, 10, 10])
+    placed = execute(
+        engine,
+        workspace,
+        second["result_revision"],
+        "place-channel-b",
+        {
+            "id": "place-channel-b",
+            "name": "geometry.cad_translate",
+            "version": 1,
+            "arguments": {
+                "object_id": second["outputs"]["channel-b"]["object_id"],
+                "translation": {"value": [0, 20, 0], "unit": "mm"},
+            },
+        },
+    )
+    merged = execute(
+        engine,
+        workspace,
+        placed["result_revision"],
+        "merge-channels",
+        {
+            "id": "merge-channels",
+            "name": "geometry.cad_boolean",
+            "version": 1,
+            "arguments": {
+                "target_id": first["outputs"]["channel-a"]["object_id"],
+                "tool_id": placed["outputs"]["place-channel-b"]["object_id"],
+                "mode": "union",
+            },
+        },
+    )
+    identity = merged["outputs"]["merge-channels"]["object_id"]
+    args = internal_fluid(identity, size=5)
+    args["regions"] = [
+        {
+            "name": "inlet",
+            "role": "inlet",
+            "axis": "x",
+            "coordinate_mm": 0,
+            "expected_faces": 2,
+            "velocity_m_s": [1, 0, 0],
+        },
+        {
+            "name": "outlet",
+            "role": "outlet",
+            "axis": "x",
+            "coordinate_mm": 100,
+            "expected_faces": 2,
+            "pressure_pa": 0,
+        },
+    ]
+    args.pop("inlet_velocity_m_s")
+    args.pop("outlet_pressure_pa")
+    result = engine.analyze(
+        request(
+            workspace,
+            merged["result_revision"],
+            "analysis.fluid_internal",
+            args,
+            key="parallel-channels",
+        )
+    )
+
+    assert result["status"] == "succeeded", json.dumps(result, indent=2)
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    assert evidence["solver_completion"] == "completed"
+    assert evidence["mesh"]["regions"]["inlet"]["face_count"] == 2
+    assert evidence["mesh"]["regions"]["outlet"]["face_count"] == 2
+    import pyvista as pv
+
+    grid = pv.read(engine.artifact(workspace, output["result_artifact_id"]))
+    inlet_nodes = np.isclose(grid.points[:, 0], 0, atol=1e-8, rtol=0)
+    assert inlet_nodes.sum() > 4
+    assert float(grid.point_data["Velocity"][inlet_nodes, 0].mean()) > 0
 
 
 @pytest.mark.usefixtures("native_python", "qualified_analysis")

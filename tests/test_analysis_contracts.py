@@ -1,4 +1,4 @@
-"""Validation for bounded, unit-aware analysis operation inputs."""
+"""Validation for unit-aware analysis operations and solver modes."""
 
 import pytest
 from pydantic import ValidationError
@@ -28,8 +28,8 @@ def test_fluid_contract_accepts_si_properties_and_named_flow_boundaries() -> Non
     arguments = FluidArguments.model_validate(fluid_arguments())
 
     assert arguments.density_kg_m3 == 1
-    assert arguments.inlet_velocity_m_s == (1, 0, 0)
     assert {region.name for region in arguments.regions} == {"inlet", "outlet"}
+    assert arguments.regions[0].velocity_m_s == (1, 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -42,36 +42,120 @@ def test_fluid_contract_accepts_si_properties_and_named_flow_boundaries() -> Non
                     {"name": "wall", "axis": "x", "coordinate_mm": 100},
                 ]
             },
-            "exactly inlet and outlet",
+            "role inlet or outlet",
         ),
-        (
-            {
-                "regions": [
-                    {"name": "INLET", "axis": "x", "coordinate_mm": 0},
-                    {"name": "OUTLET", "axis": "x", "coordinate_mm": 100},
-                ]
-            },
-            "exactly inlet and outlet",
-        ),
-        ({"inlet_velocity_m_s": [0, 0, 0]}, "nonzero magnitude"),
-        ({"inlet_velocity_m_s": [0, 1, 0]}, "normal to the inlet plane"),
+        ({"inlet_velocity_m_s": [0, 0, 0]}, "nonzero velocity_m_s"),
+        ({"inlet_velocity_m_s": [0, 1, 0]}, "normal to its planar boundary"),
         ({"inlet_velocity_m_s": [-1, 0, 0]}, "point from the inlet plane"),
         (
             {
                 "regions": [
-                    {"name": "inlet", "axis": "x", "coordinate_mm": 0},
-                    {"name": "outlet", "axis": "y", "coordinate_mm": 100},
+                    {
+                        "name": "feed",
+                        "role": "inlet",
+                        "axis": "x",
+                        "coordinate_mm": 0,
+                        "velocity_m_s": [1, 0, 0],
+                    },
+                    {
+                        "name": "branch",
+                        "role": "outlet",
+                        "axis": "y",
+                        "coordinate_mm": 100,
+                        "pressure_pa": 0,
+                    },
                 ]
             },
-            "same axis",
+            None,
         ),
         ({"dynamic_viscosity_pa_s": 0}, "greater than 0"),
-        ({"maximum_iterations": 10001}, "less than or equal to 10000"),
     ],
 )
-def test_fluid_contract_rejects_unqualified_inputs(change: dict[str, object], message: str) -> None:
+def test_fluid_contract_rejects_invalid_inputs(
+    change: dict[str, object], message: str | None
+) -> None:
+    if message is None:
+        arguments = FluidArguments.model_validate({**fluid_arguments(), **change})
+        assert {region.role for region in arguments.regions} == {"inlet", "outlet"}
+        return
     with pytest.raises(ValidationError, match=message):
         FluidArguments.model_validate({**fluid_arguments(), **change})
+
+
+def test_fluid_contract_accepts_multiple_and_angled_ports_and_models() -> None:
+    arguments = FluidArguments.model_validate(
+        {
+            **fluid_arguments(),
+            "regions": [
+                {
+                    "name": "supply_a",
+                    "role": "inlet",
+                    "normal": [1, 0, 0],
+                    "point_mm": [0, 0, 0],
+                    "velocity_m_s": [1, 0, 0],
+                },
+                {
+                    "name": "supply_b",
+                    "role": "inlet",
+                    "normal": [1, 1, 0],
+                    "point_mm": [10, 0, 0],
+                    "velocity_m_s": [2, 2, 0],
+                },
+                {
+                    "name": "outlet_a",
+                    "role": "outlet",
+                    "axis": "y",
+                    "coordinate_mm": 100,
+                    "pressure_pa": 50,
+                },
+            ],
+            "turbulence_model": "SST",
+            "transient": {"time_step_s": 0.001, "time_steps": 10},
+            "inlet_velocity_m_s": None,
+            "outlet_pressure_pa": None,
+        }
+    )
+
+    assert len([region for region in arguments.regions if region.role == "inlet"]) == 2
+    assert arguments.turbulence_model == "SST"
+    assert arguments.transient is not None and arguments.transient.time_steps == 10
+
+
+def test_fluid_contract_accepts_expanded_domain_port_count_and_requested_steps() -> None:
+    regions = [
+        {
+            "name": "inlet",
+            "role": "inlet",
+            "axis": "x",
+            "coordinate_mm": 0,
+            "velocity_m_s": [1, 0, 0],
+        }
+    ]
+    regions.extend(
+        {
+            "name": f"outlet_{index}",
+            "role": "outlet",
+            "axis": "x",
+            "coordinate_mm": 100 + index,
+            "pressure_pa": 0,
+        }
+        for index in range(40)
+    )
+    arguments = FluidArguments.model_validate(
+        {
+            **fluid_arguments(),
+            "size_mm": 10001,
+            "regions": regions,
+            "transient": {"time_step_s": 0.001, "time_steps": 10001},
+            "maximum_iterations": 10001,
+            "inlet_velocity_m_s": None,
+            "outlet_pressure_pa": None,
+        }
+    )
+
+    assert len(arguments.regions) == 41
+    assert arguments.size_mm == 10001
+    assert arguments.transient is not None and arguments.transient.time_steps == 10001
 
 
 def test_analysis_request_registers_internal_fluid_operation() -> None:
@@ -89,4 +173,6 @@ def test_analysis_request_registers_internal_fluid_operation() -> None:
     )
 
     assert request.operation.name == "analysis.fluid_internal"
-    assert OPERATIONS[("analysis.fluid_internal", 1)].capability()["status"] == "verified"
+    capability = OPERATIONS[("analysis.fluid_internal", 1)].capability()
+    assert capability["status"] == "verified"
+    assert "branching and parallel passages" in capability["qualified_scope"]

@@ -15,16 +15,19 @@ class BoundaryRegion(StrictModel):
     name: RegionName
     axis: Literal["x", "y", "z"]
     coordinate_mm: Finite
-    tolerance_mm: float = Field(default=0.001, ge=0.0001, le=0.1, allow_inf_nan=False)
-    expected_faces: int = Field(default=1, ge=1, le=64)
+    tolerance_mm: float = Field(default=0.001, gt=0, allow_inf_nan=False)
+    expected_faces: int = Field(default=1, ge=1)
 
 
-class MeshArguments(StrictModel):
+class MeshSettings(StrictModel):
     object_id: str
     size_mm: float = Field(gt=0, le=10000, allow_inf_nan=False)
     minimum_quality: float = Field(default=0.01, gt=0, le=1, allow_inf_nan=False)
-    regions: list[BoundaryRegion] = Field(min_length=1, max_length=32)
     unit: Literal["mm"]
+
+
+class MeshArguments(MeshSettings):
+    regions: list[BoundaryRegion] = Field(min_length=1, max_length=32)
 
     @model_validator(mode="after")
     def distinct_regions(self) -> Self:
@@ -97,30 +100,146 @@ class ThermalArguments(MeshArguments):
         return self
 
 
-class FluidArguments(MeshArguments):
-    regions: list[BoundaryRegion] = Field(min_length=2, max_length=2)
+class FluidBoundary(StrictModel):
+    """A planar solver boundary and its condition, when it is an inlet or outlet."""
+
+    name: RegionName
+    role: Literal["inlet", "outlet"] | None = None
+    axis: Literal["x", "y", "z"] | None = None
+    coordinate_mm: Finite | None = None
+    normal: tuple[Finite, Finite, Finite] | None = None
+    point_mm: tuple[Finite, Finite, Finite] | None = None
+    tolerance_mm: float = Field(default=0.001, gt=0, allow_inf_nan=False)
+    expected_faces: int = Field(default=1, ge=1)
+    velocity_m_s: tuple[Finite, Finite, Finite] | None = None
+    pressure_pa: Finite | None = None
+    turbulence_intensity: float = Field(default=0.05, gt=0, lt=1, allow_inf_nan=False)
+    turbulent_to_laminar_viscosity_ratio: Positive = 10.0
+
+    @model_validator(mode="after")
+    def valid_plane_and_condition(self) -> Self:
+        axis_plane = self.axis is not None and self.coordinate_mm is not None
+        vector_plane = self.normal is not None and self.point_mm is not None
+        if axis_plane == vector_plane:
+            raise ValueError("Select a plane with axis/coordinate_mm or normal/point_mm")
+        if (self.axis is None) != (self.coordinate_mm is None):
+            raise ValueError("Axis plane requires both axis and coordinate_mm")
+        if (self.normal is None) != (self.point_mm is None):
+            raise ValueError("Vector plane requires both normal and point_mm")
+        if self.normal is not None and sum(component**2 for component in self.normal) == 0:
+            raise ValueError("Plane normal must be nonzero")
+        if self.role == "inlet":
+            if self.velocity_m_s is None or all(value == 0 for value in self.velocity_m_s):
+                raise ValueError("Each inlet requires a nonzero velocity_m_s")
+            if self.normal is not None:
+                normal = self.normal
+            else:
+                assert self.axis is not None
+                axis = "xyz".index(self.axis)
+                normal = (
+                    1.0 if axis == 0 else 0.0,
+                    1.0 if axis == 1 else 0.0,
+                    1.0 if axis == 2 else 0.0,
+                )
+            dot = sum(a * b for a, b in zip(self.velocity_m_s, normal, strict=True))
+            cross_squared = sum(
+                value**2
+                for value in (
+                    self.velocity_m_s[1] * normal[2] - self.velocity_m_s[2] * normal[1],
+                    self.velocity_m_s[2] * normal[0] - self.velocity_m_s[0] * normal[2],
+                    self.velocity_m_s[0] * normal[1] - self.velocity_m_s[1] * normal[0],
+                )
+            )
+            if dot == 0 or cross_squared > dot**2 * 1e-12:
+                raise ValueError("Inlet velocity must be normal to its planar boundary")
+        elif self.role == "outlet" and self.pressure_pa is None:
+            raise ValueError("Each outlet requires a pressure_pa")
+        elif self.role is None:
+            raise ValueError("Each fluid boundary must declare role inlet or outlet")
+        return self
+
+
+class TransientFlow(StrictModel):
+    time_step_s: Positive
+    time_steps: int = Field(ge=1, allow_inf_nan=False)
+    inner_iterations: int = Field(default=50, ge=1, allow_inf_nan=False)
+
+
+class FluidArguments(MeshSettings):
+    size_mm: Positive
+    regions: list[FluidBoundary] = Field(min_length=2)
     density_kg_m3: Positive
     dynamic_viscosity_pa_s: Positive
-    # The operation uses SI dimensionalization so low-speed, viscous cases remain well-scaled.
-    inlet_velocity_m_s: tuple[Finite, Finite, Finite]
-    outlet_pressure_pa: Finite = 0  # SU2 incompressible outlet pressure is gauge pressure.
-    maximum_iterations: int = Field(default=1000, ge=20, le=10000)
+    turbulence_model: Literal["none", "SA", "SST"] = "none"
+    transient: TransientFlow | None = None
+    initial_velocity_m_s: tuple[Finite, Finite, Finite] | None = None
+    cfl_number: Positive = 50.0
+    slope_limiter: Literal["NONE", "VENKATAKRISHNAN", "VAN_ALBADA_EDGE", "BARTH_JESPERSEN"] = "NONE"
+    # Retained for requests created against the first straight-duct contract.
+    inlet_velocity_m_s: tuple[Finite, Finite, Finite] | None = Field(
+        default=None,
+        deprecated=True,
+        description="Legacy single-inlet input; use FluidBoundary.velocity_m_s",
+    )
+    outlet_pressure_pa: Finite | None = Field(
+        default=None,
+        deprecated=True,
+        description="Legacy single-outlet input; use FluidBoundary.pressure_pa",
+    )
+    maximum_iterations: int = Field(default=1000, ge=1, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_boundaries(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        regions = [dict(region) for region in data.get("regions", [])]
+        inlets = [
+            region
+            for region in regions
+            if region.get("role") == "inlet" or str(region.get("name", "")).lower() == "inlet"
+        ]
+        for region in regions:
+            name = str(region.get("name", "")).lower()
+            if region.get("role") is None:
+                if name == "inlet":
+                    region["role"] = "inlet"
+                elif name == "outlet":
+                    region["role"] = "outlet"
+            if region.get("role") == "inlet" and "velocity_m_s" not in region and len(inlets) == 1:
+                if data.get("inlet_velocity_m_s") is not None:
+                    region["velocity_m_s"] = data["inlet_velocity_m_s"]
+            if region.get("role") == "outlet" and "pressure_pa" not in region:
+                region["pressure_pa"] = data.get("outlet_pressure_pa", 0.0)
+        data["regions"] = regions
+        return data
 
     @model_validator(mode="after")
     def inlet_outlet_regions(self) -> Self:
-        regions = {region.name: region for region in self.regions}
-        if set(regions) != {"inlet", "outlet"}:
-            raise ValueError("Fluid boundaries must be named exactly inlet and outlet")
-        if all(component == 0 for component in self.inlet_velocity_m_s):
-            raise ValueError("Inlet velocity must have nonzero magnitude")
-        inlet, outlet = regions["inlet"], regions["outlet"]
-        if inlet.axis != outlet.axis or inlet.coordinate_mm == outlet.coordinate_mm:
-            raise ValueError("Inlet and outlet must select distinct planes on the same axis")
-        axis = "xyz".index(inlet.axis)
-        if any(value != 0 for index, value in enumerate(self.inlet_velocity_m_s) if index != axis):
-            raise ValueError("Qualified internal flow requires velocity normal to the inlet plane")
-        if self.inlet_velocity_m_s[axis] * (outlet.coordinate_mm - inlet.coordinate_mm) <= 0:
-            raise ValueError("Inlet velocity must point from the inlet plane toward the outlet")
+        names = [region.name.casefold() for region in self.regions]
+        if len(names) != len(set(names)) or any(
+            name in {"wall", "fluid", "body"} for name in names
+        ):
+            raise ValueError("Fluid boundary names must be unique and cannot use reserved names")
+        if not any(region.role == "inlet" for region in self.regions):
+            raise ValueError("Fluid analysis requires at least one inlet")
+        if not any(region.role == "outlet" for region in self.regions):
+            raise ValueError("Fluid analysis requires at least one outlet")
+        inlets = [region for region in self.regions if region.role == "inlet"]
+        outlets = [region for region in self.regions if region.role == "outlet"]
+        if len(inlets) == len(outlets) == 1:
+            inlet, outlet = inlets[0], outlets[0]
+            if inlet.axis == outlet.axis and inlet.axis is not None:
+                axis = "xyz".index(inlet.axis)
+                assert inlet.coordinate_mm is not None and outlet.coordinate_mm is not None
+                assert inlet.velocity_m_s is not None
+                if inlet.velocity_m_s[axis] * (outlet.coordinate_mm - inlet.coordinate_mm) <= 0:
+                    raise ValueError(
+                        "Inlet velocity must point from the inlet plane toward the outlet"
+                    )
+        if self.initial_velocity_m_s is not None and self.transient is None:
+            raise ValueError("initial_velocity_m_s is only meaningful for transient flow")
         return self
 
 

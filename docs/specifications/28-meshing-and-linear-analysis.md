@@ -29,21 +29,34 @@ conductivity W/(m K), prescribed temperature K and optional total nodal heat W. 
 surfaces are naturally unloaded/insulated. Contacts, dynamics, nonlinear/anisotropic
 materials, radiation/convection and coupled thermomechanics are not qualified here.
 
-Internal fluid analysis treats one CAD solid as the fluid volume, not as a solid obstacle.
-Gmsh generates linear tetrahedra and exact axis-aligned inlet/outlet face groups. The named
-planes share an axis and have distinct coordinates; inlet velocity is normal to that axis
-and points toward the outlet. Every remaining external face is a no-slip wall. SU2 solves
-steady, incompressible, laminar Navier–Stokes flow with constant density and dynamic
-viscosity, a prescribed uniform inlet velocity and pressure outlet. Outlet pressure is
-gauge pressure. Inputs use kg/m³, Pa·s, m/s and Pa; geometry is converted from mm to m.
-Pressure and velocity are retained as point fields in the result artifact and can be
-inspected through the existing snapshot and field-overlay operations.
+Internal fluid analysis treats the supplied CAD solids as fluid volumes, not as solid
+obstacles. One or more connected or separate volumes can be meshed together. Each volume
+must have at least one named inlet and outlet. Gmsh selects planar boundary faces either by
+an axis-coordinate plane or a point and normal, so ports may be angled and passages may
+curve or branch. Any number of named ports can be declared. Each inlet carries its own
+normal velocity; each outlet carries its own gauge pressure. Remaining external faces are
+no-slip walls. Inputs use kg/m³, Pa·s, m/s and Pa; geometry is converted from mm to m.
 
-The verified envelope is a single straight axis-aligned internal passage. Branching,
-curved, rotating or moving passages; turbulence, compressibility, multiphase flow, thermal
-coupling, porous media and transient analysis are unsupported. A completed solve that
-misses the configured pressure-residual threshold is reported as not converged. One run
-does not establish mesh adequacy or validate a production design.
+SU2 runs incompressible laminar Navier–Stokes or RANS with Spalart–Allmaras (SA) or SST
+turbulence. The turbulent inlet ratio is specified per inlet; SST also takes turbulence
+intensity. Runs can be steady or dual-time transient. A transient request supplies physical
+time step, number of physical steps and inner iterations; SU2 writes each requested step,
+the final fields become the selected result artifact, and the step files remain in the
+evidence package. Initial velocity can be supplied for transient startup; absent an
+override, laminar startup begins at rest and turbulent startup uses the first inlet velocity
+to initialize SU2's turbulence scale. Pressure, velocity and available SA/SST fields retain
+their native point values and SI units for inspection. Solver completion, residual
+convergence and engineering adequacy remain separate result states. A completed run that
+misses its configured residual target is
+reported as `not_converged`; one run does not establish mesh adequacy or validate a
+production design.
+
+The implementation does not impose a straight-passage, single-volume, single-inlet,
+single-outlet or axis-alignment restriction. Boundary ports must be planar CAD faces, and
+the present SU2 path covers constant-density incompressible laminar/SA/SST flow.
+Compressible, multiphase, thermal-coupled, porous-media, rotating-frame and moving-mesh
+models still require their own supported solver configurations. These are library capability
+choices, not substitutes implemented in project code.
 
 ## Evidence and limits
 
@@ -69,8 +82,15 @@ misleading output. Solver failure retains diagnostics without publishing partial
   finer meshes; compare against independent analytic expectations.
 - Check a bending fixture under refinement before claiming bending accuracy.
 - A straight square duct reproduces the fully developed laminar pressure-drop reference
-  within 40%; verify the named inlet/outlet/wall markers, finite SI pressure/velocity fields
-  and pressure-residual convergence from the real SU2 worker.
+  within 40%; verify named boundary markers, finite SI pressure/velocity fields and
+  pressure-residual convergence from the real SU2 worker.
+- Real SU2 worker cases execute both SA and SST, retain finite model-specific turbulence
+  fields with units, and execute transient steps with the requested output time identity.
+- A fused, angled T-passage selects two pressure outlets and an inlet from the real CAD,
+  executes with SU2 and produces finite outward branch flow. Its residual state is reported
+  honestly; the reference fixture does not qualify as converged until its tolerance passes.
+- Two disconnected parallel fluid solids in one STEP object retain separate mesh volumes and
+  solve through shared named inlet/outlet marker groups in the real SU2 worker.
 - Invalid/ambiguous boundaries, missing constraints, conflicting shared-node conditions,
   unsupported geometry and solver failures preserve the design and permit safe retries.
 - Public HTTP/MCP handlers delegate to the same registry/service and artifacts remain
@@ -79,7 +99,10 @@ misleading output. Solver failure retains diagnostics without publishing partial
 References: [Gmsh API](https://gmsh.info/doc/texinfo/gmsh.html),
 [CalculiX 2.21 manual](https://www.dhondt.de/ccx_2.21.pdf),
 [meshio](https://github.com/nschloe/meshio), [SU2 execution](https://su2code.github.io/docs_v7/Execution/),
-and [SU2 incompressible boundary conditions](https://su2code.github.io/docs_v7/Markers-and-BC/).
+and [SU2 incompressible boundary conditions](https://su2code.github.io/docs_v7/Markers-and-BC/),
+[SU2 turbulence models](https://su2code.github.io/docs_v7/Physical-Definition/),
+[SU2 time-domain solving](https://su2code.github.io/docs_v7/Solver-Setup/), and
+[SU2 solution fields](https://su2code.github.io/docs_v7/Custom-Output/).
 Gmsh and CalculiX are GPL native programs;
 meshio is MIT licensed. Keep their isolated worker and redistribution/license notices
 explicit; do not embed a replacement numerical implementation in the application.
@@ -130,6 +153,10 @@ than 2% change between the two finest meshes. These fixture checks do not certif
 arbitrary production mesh. Actual worker/broker tests cover duplicate delivery, broker
 outage/retry, queued/running cancellation, stale publication and abrupt worker loss;
 restart tests deliberately advance the bounded lease before replaying broker delivery.
-The full local suite passed 399 tests, with final field/MCP checks run additionally.
+Real SU2 worker tests pass the straight-duct pressure-drop reference, retain SA/SST fields,
+complete laminar and SST transient steps, execute an angled branch with outward flow while
+reporting its residual as not converged, and solve parallel disconnected channels. The full
+local suite passed 419 tests with native analysis, OpenVDB, rendering and Redis job checks
+required.
 The Linux CI pipeline is configured as a required native qualification job; its remote
 result is not implied by local tests.
