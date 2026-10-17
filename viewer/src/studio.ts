@@ -13,10 +13,10 @@ const palettes = {
 export function applyDefaultFinish(root: THREE.Object3D): void {
   const replaced = new Set<THREE.Material>();
   const finish = new THREE.MeshPhysicalMaterial({
-    color: 0xaebdca,
-    metalness: 0.12,
-    roughness: 0.38,
-    clearcoat: 0.2,
+    color: 0x718397,
+    metalness: 0.18,
+    roughness: 0.34,
+    clearcoat: 0.16,
     clearcoatRoughness: 0.35,
   });
   let flatFinish: THREE.MeshPhysicalMaterial | undefined;
@@ -102,9 +102,9 @@ function studioEnvironment(): THREE.DataTexture {
 /** Owns preview lighting and derived stage geometry; never changes the design model. */
 export class Studio {
   private readonly environment = studioEnvironment();
-  private readonly key = new THREE.DirectionalLight(0xfff8f0, 3);
-  private readonly softbox = new THREE.RectAreaLight(0xffffff, 3, 1, 1);
-  private readonly fill = new THREE.HemisphereLight(0xe5edfa, 0x7a8492, 1.4);
+  private readonly key = new THREE.DirectionalLight(0xfff8f0, 2.2);
+  private readonly softbox = new THREE.RectAreaLight(0xffffff, 1.8, 1, 1);
+  private readonly fill = new THREE.HemisphereLight(0xe5edfa, 0x7a8492, 0.9);
   private floor: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial> | null = null;
   private diagonal = 1;
   private readonly center = new THREE.Vector3();
@@ -128,7 +128,7 @@ export class Studio {
     this.key.shadow.radius = 12;
     this.key.shadow.blurSamples = 16;
     this.scene.environment = this.environment;
-    this.scene.environmentIntensity = 0.65;
+    this.scene.environmentIntensity = 0.45;
     this.scene.environmentRotation.x = Math.PI / 2;
     this.scene.add(this.key, this.key.target, this.softbox, this.fill);
     this.setTheme("light");
