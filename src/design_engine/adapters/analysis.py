@@ -146,6 +146,16 @@ def run(
     return report
 
 
+def run_adjoint(
+    directory: Path, *, cancelled: Callable[[], bool] | None = None, job_id: str | None = None
+) -> dict[str, Any]:
+    """Run one real SU2 direct/adjoint/projection evaluation in the pinned native worker."""
+    request = json.loads((directory / "request.json").read_text())
+    if request.get("name") != "optimization.adjoint":
+        raise AnalysisFailure("Adjoint worker request has the wrong operation", "validation")
+    return _run_single(directory, cancelled=cancelled, job_id=job_id, timeout_seconds=600)
+
+
 def _publish_selected_run(source: Path, destination: Path) -> None:
     """Copy the chosen native run's top-level outputs into the ordinary result package."""
     if source.resolve() == destination.resolve():
@@ -184,7 +194,11 @@ def _enforce_evidence_budget(directory: Path, study: str) -> None:
 
 
 def _run_single(
-    directory: Path, *, cancelled: Callable[[], bool] | None = None, job_id: str | None = None
+    directory: Path,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    job_id: str | None = None,
+    timeout_seconds: int = 180,
 ) -> dict[str, Any]:
     repository = Path(__file__).resolve().parents[3]
     # Execute the exact script retained as evidence, even if a deployment updates
@@ -232,7 +246,7 @@ def _run_single(
         process = subprocess.Popen(
             command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
-        deadline = time.monotonic() + 190
+        deadline = time.monotonic() + timeout_seconds + 10
         while True:
             if cancelled is not None and cancelled():
                 raise AnalysisCancelled("Analysis job cancelled or attempt superseded")

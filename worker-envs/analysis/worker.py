@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -390,7 +391,7 @@ def solve(mesh, arguments, structural):
     return prescriptions, loads
 
 
-def solve_fluid(arguments):
+def solve_fluid(arguments, *, adjoint_ready=False, wall_drag_objective=False):
     inlets = [region for region in arguments["regions"] if region["role"] == "inlet"]
     outlets = [region for region in arguments["regions"] if region["role"] == "outlet"]
     turbulence_model = arguments["turbulence_model"]
@@ -459,8 +460,12 @@ def solve_fluid(arguments):
         f"CONV_FIELD= ( {', '.join(residual_fields)} )",
         f"CONV_RESIDUAL_MINVAL= {target:.16g}",
         "CONV_STARTITER= 10",
-        "HISTORY_OUTPUT= ( TIME_ITER, INNER_ITER, RMS_RES, FLOW_COEFF_SURF )"
+        "HISTORY_OUTPUT= ( TIME_ITER, INNER_ITER, RMS_RES, FLOW_COEFF_SURF, AERO_COEFF )"
+        if transient and wall_drag_objective
+        else "HISTORY_OUTPUT= ( TIME_ITER, INNER_ITER, RMS_RES, FLOW_COEFF_SURF )"
         if transient
+        else "HISTORY_OUTPUT= ( ITER, RMS_RES, FLOW_COEFF_SURF, AERO_COEFF )"
+        if wall_drag_objective
         else "HISTORY_OUTPUT= ( ITER, RMS_RES, FLOW_COEFF_SURF )",
         f"MARKER_ANALYZE= ( {', '.join(region['name'] for region in inlets + outlets)} )",
         "MARKER_ANALYZE_AVERAGE= AREA",
@@ -473,10 +478,14 @@ def solve_fluid(arguments):
         "CONV_FILENAME= history",
         "SOLUTION_FILENAME= flow",
         "VOLUME_FILENAME= flow",
-        "OUTPUT_WRT_FREQ= 1",
+        f"OUTPUT_WRT_FREQ= {arguments['maximum_iterations'] if wall_drag_objective and not transient else 1}",
         "WRT_VOLUME_OVERWRITE= YES",
-        "OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )",
+        "OUTPUT_FILES= ( RESTART, PARAVIEW_ASCII, CSV )"
+        if adjoint_ready
+        else "OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )",
     ]
+    if adjoint_ready:
+        configuration.append("RESTART_FILENAME= flow_restart")
     if turbulence_model != "none":
         configuration.extend(
             [
@@ -716,6 +725,280 @@ def solve_fluid(arguments):
     }
 
 
+def _run_su2(executable, configuration, log_name):
+    try:
+        process = subprocess.run(
+            [executable, configuration],
+            text=True,
+            capture_output=True,
+            timeout=150,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout, stderr = exc.stdout or b"", exc.stderr or b""
+        stdout = stdout.decode(errors="replace") if isinstance(stdout, bytes) else stdout
+        stderr = stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr
+        Path(log_name).write_text(stdout + "\n" + stderr + f"\n{executable} exceeded 150 seconds")
+        raise
+    log = process.stdout + "\n" + process.stderr
+    Path(log_name).write_text(log)
+    if process.returncode:
+        raise ValueError(f"{executable} failed; inspect {log_name}")
+    return log
+
+
+def _ffd_variables_config(box, variables, values):
+    kinds = ", ".join("FFD_CONTROL_POINT" for _ in variables)
+    parameters = " ; ".join(
+        "( {tag}, {i}, {j}, {k}, {dx:.16g}, {dy:.16g}, {dz:.16g} )".format(
+            tag=box["tag"],
+            i=variable["control_point"][0],
+            j=variable["control_point"][1],
+            k=variable["control_point"][2],
+            dx=variable["direction"][0],
+            dy=variable["direction"][1],
+            dz=variable["direction"][2],
+        )
+        for variable in variables
+    )
+    displacements = ", ".join(f"{values[item['name']]:.16g}" for item in variables)
+    return kinds, parameters, displacements
+
+
+def _install_ffd_mesh(arguments, box, variables, values):
+    markers = ["wall", *(region["name"] for region in arguments["regions"])]
+    marker_list = ", ".join(markers)
+    corners = ", ".join(f"{component:.16g}" for point in box["corners_m"] for component in point)
+    degree = ", ".join(str(value) for value in box["degree"])
+    setup = "\n".join(
+        [
+            "MESH_FILENAME= mesh.su2",
+            "MESH_OUT_FILENAME= mesh_ffd.su2",
+            "MESH_FORMAT= SU2",
+            f"MARKER_CUSTOM= ( {marker_list} )",
+            "DV_KIND= FFD_SETTING",
+            "DV_MARKER= ( wall )",
+            "DV_PARAM= ( 1.0 )",
+            f"FFD_DEFINITION= ( {box['tag']}, {corners} )",
+            f"FFD_DEGREE= ( {degree} )",
+            "FFD_CONTINUITY= 1ST_DERIVATIVE",
+            "FFD_ITERATIONS= 500",
+            "FFD_TOLERANCE= 1E-8",
+        ]
+    )
+    Path("ffd_setup.cfg").write_text(setup + "\n")
+    _run_su2("SU2_DEF", "ffd_setup.cfg", "ffd_setup.log")
+    kinds, parameters, displacements = _ffd_variables_config(box, variables, values)
+    deformation = "\n".join(
+        [
+            "MESH_FILENAME= mesh_ffd.su2",
+            "MESH_OUT_FILENAME= mesh_design.su2",
+            "MESH_FORMAT= SU2",
+            f"MARKER_CUSTOM= ( {marker_list} )",
+            f"DV_KIND= {kinds}",
+            "DV_MARKER= ( ( wall ) )",
+            f"DV_PARAM= {parameters}",
+            f"DV_VALUE= ( {displacements} )",
+            "FFD_CONTINUITY= 1ST_DERIVATIVE",
+        ]
+    )
+    Path("ffd_deform.cfg").write_text(deformation + "\n")
+    _run_su2("SU2_DEF", "ffd_deform.cfg", "ffd_deform.log")
+    if not Path("mesh_design.su2").is_file():
+        raise ValueError("SU2_DEF returned no deformed mesh")
+    Path("mesh.su2").write_bytes(Path("mesh_design.su2").read_bytes())
+    base = meshio.read("mesh.msh")
+    deformed = meshio.read("mesh.su2")
+    base_tetra = next((cell.data for cell in base.cells if cell.type == "tetra"), None)
+    deformed_tetra = next((cell.data for cell in deformed.cells if cell.type == "tetra"), None)
+    if base_tetra is None or deformed_tetra is None or len(base_tetra) != len(deformed_tetra):
+        raise ValueError("FFD deformation changed or removed the qualified tetrahedral mesh")
+    if not np.array_equal(np.sort(base_tetra, axis=1), np.sort(deformed_tetra, axis=1)):
+        raise ValueError("FFD deformation changed mesh connectivity")
+    base_points = np.asarray(base.points, dtype=float)
+    deformed_points = np.asarray(deformed.points, dtype=float)
+    base_det = np.linalg.det(base_points[base_tetra[:, 1:]] - base_points[base_tetra[:, :1]])
+    deformed_det = np.linalg.det(
+        deformed_points[deformed_tetra[:, 1:]] - deformed_points[deformed_tetra[:, :1]]
+    )
+    if (
+        not np.isfinite(deformed_det).all()
+        or np.any(np.abs(deformed_det) <= np.finfo(float).tiny)
+        or np.any(np.sign(base_det) != np.sign(deformed_det))
+    ):
+        raise ValueError("FFD deformation inverted or collapsed tetrahedral cells")
+    gmsh.initialize()
+    try:
+        gmsh.model.add("deformed_quality")
+        entity = gmsh.model.addDiscreteEntity(3)
+        gmsh.model.mesh.addNodes(
+            3, entity, np.arange(1, len(deformed_points) + 1), deformed_points.ravel()
+        )
+        tags = np.arange(1, len(base_tetra) + 1)
+        gmsh.model.mesh.addElementsByType(entity, 4, tags, (base_tetra + 1).ravel())
+        quality = gmsh.model.mesh.getElementQualities(tags, "minSICN")
+        jacobian = gmsh.model.mesh.getElementQualities(tags, "minDetJac")
+        if (
+            not np.isfinite(quality).all()
+            or not np.isfinite(jacobian).all()
+            or min(jacobian) <= 0
+            or min(quality) < arguments["minimum_quality"]
+        ):
+            raise ValueError("Deformed mesh fails the requested signed-quality/Jacobian threshold")
+        return {
+            "minimum_quality": float(min(quality)),
+            "minimum_jacobian_m3": float(min(jacobian)),
+        }
+    finally:
+        gmsh.finalize()
+
+
+def _last_history_value(path, accepted_names):
+    if not path.is_file():
+        raise ValueError(f"SU2 did not produce {path.name}")
+    with path.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows:
+        raise ValueError(f"SU2 history {path.name} is empty")
+    row = rows[-1]
+    values = {
+        key.strip().strip('"').casefold(): float(value)
+        for key, value in row.items()
+        if value is not None and value.strip()
+    }
+    for expected in accepted_names:
+        if expected in values:
+            return values[expected]
+    raise ValueError(f"SU2 history {path.name} is missing {sorted(accepted_names)}")
+
+
+def solve_fluid_adjoint(arguments, adjoint_arguments):
+    values = adjoint_arguments["values"]
+    variables = adjoint_arguments["variables"]
+    box = adjoint_arguments["ffd_box"]
+    if set(values) != {variable["name"] for variable in variables}:
+        raise ValueError("FFD displacement values do not match the declared variables")
+    deformed_quality = _install_ffd_mesh(arguments, box, variables, values)
+    compute_gradient = adjoint_arguments.get("compute_gradient", True)
+    flow = solve_fluid(arguments, adjoint_ready=compute_gradient, wall_drag_objective=True)
+    if flow["convergence"] != "converged":
+        raise ValueError("SU2 direct flow did not converge; no adjoint gradient is usable")
+    drag = _last_history_value(Path("history.csv"), {"cd", "drag"})
+    if not math.isfinite(drag):
+        raise ValueError("SU2 returned a nonfinite drag objective")
+    result = {
+        "objective": {"quantity": "DRAG", "value": drag, "unit": "1"},
+        "flow": flow,
+        "mesh_identity": hashlib.sha256(Path("mesh.su2").read_bytes()).hexdigest(),
+        "mesh_quality": "pass",
+        "deformed_mesh_quality": deformed_quality,
+        "solver_completion": "completed",
+        "convergence": "converged",
+        "gradients": {},
+    }
+    if not compute_gradient:
+        return result
+
+    direct_restart = Path("flow_restart.dat")
+    if not direct_restart.is_file():
+        candidates = sorted(Path(".").glob("flow_restart*.dat"))
+        if not candidates:
+            raise ValueError("SU2 direct run did not return the required flow restart")
+        direct_restart = candidates[0]
+    Path("solution_flow.dat").write_bytes(direct_restart.read_bytes())
+
+    configuration = Path("analysis.cfg").read_text().splitlines()
+    replaced = {
+        "math_problem": "MATH_PROBLEM= DISCRETE_ADJOINT",
+        "restart_sol": "RESTART_SOL= NO",
+        "solution_filename": "SOLUTION_FILENAME= solution_flow",
+        "restart_adj_filename": "RESTART_ADJ_FILENAME= restart_adj",
+        "solution_adj_filename": "SOLUTION_ADJ_FILENAME= solution_adj",
+        "volume_adj_filename": "VOLUME_ADJ_FILENAME= adjoint",
+        "objective_function": "OBJECTIVE_FUNCTION= DRAG",
+        "conv_filename": "CONV_FILENAME= history_adjoint",
+        "conv_field": "CONV_FIELD= ( RMS_ADJ_PRESSURE, RMS_ADJ_VELOCITY-X, RMS_ADJ_VELOCITY-Y, RMS_ADJ_VELOCITY-Z )",
+        "output_files": "OUTPUT_FILES= ( RESTART, PARAVIEW_ASCII, CSV )",
+    }
+    configuration = [
+        line for line in configuration if line.split("=", 1)[0].strip().casefold() not in replaced
+    ]
+    configuration.extend(replaced.values())
+    Path("adjoint.cfg").write_text("\n".join(configuration) + "\n")
+    _run_su2("SU2_CFD_AD", "adjoint.cfg", "adjoint.log")
+    adjoint_history = Path("history_adjoint.csv")
+    if not adjoint_history.is_file():
+        raise ValueError("SU2_CFD_AD did not produce adjoint convergence history")
+    with adjoint_history.open(newline="") as stream:
+        adjoint_rows = list(csv.DictReader(stream))
+    if not adjoint_rows:
+        raise ValueError("SU2_CFD_AD returned empty adjoint convergence history")
+    final_adjoint = adjoint_rows[-1]
+    adjoint_residuals = {
+        key.strip().strip('"'): float(value)
+        for key, value in final_adjoint.items()
+        if value is not None
+        and value.strip()
+        and "rms" in key.casefold()
+        and any(component in key.casefold() for component in ("a_p", "a_u", "a_v", "a_w"))
+    }
+    target = arguments.get("residual_target_log10", -8)
+    if len(adjoint_residuals) != 4 or any(
+        not math.isfinite(value) or value > target for value in adjoint_residuals.values()
+    ):
+        raise ValueError("SU2 discrete adjoint did not meet the requested residual target")
+    adjoint_restart = Path("restart_adj_cd.dat")
+    if not adjoint_restart.is_file():
+        candidates = sorted(Path(".").glob("restart_adj*cd*.dat"))
+        if not candidates:
+            raise ValueError("SU2 discrete-adjoint run returned no drag adjoint restart")
+        adjoint_restart = candidates[0]
+    Path("solution_adj_cd.dat").write_bytes(adjoint_restart.read_bytes())
+    _, parameters, displacements = _ffd_variables_config(box, variables, values)
+    kinds = ", ".join("FFD_CONTROL_POINT" for _ in variables)
+    dot_replaced = {
+        "math_problem": "MATH_PROBLEM= DISCRETE_ADJOINT",
+        "objective_function": "OBJECTIVE_FUNCTION= DRAG",
+        "solution_adj_filename": "SOLUTION_ADJ_FILENAME= solution_adj",
+        "dv_kind": f"DV_KIND= {kinds}",
+        "dv_marker": "DV_MARKER= ( ( wall ) )",
+        "dv_param": f"DV_PARAM= {parameters}",
+        "dv_value": f"DV_VALUE= ( {displacements} )",
+    }
+    dot_configuration = [
+        line
+        for line in Path("analysis.cfg").read_text().splitlines()
+        if line.split("=", 1)[0].strip().casefold() not in dot_replaced
+    ]
+    dot_configuration.extend(dot_replaced.values())
+    Path("projection.cfg").write_text("\n".join(dot_configuration) + "\n")
+    dot_log = _run_su2("SU2_DOT_AD", "projection.cfg", "projection.log")
+    gradient_matches = re.findall(
+        r"Design variable\s+\([^)]*\)\s+number\s+(\d+)\.\s*DRAG gradient\s*:\s*([-+0-9.eE]+)",
+        dot_log,
+        flags=re.IGNORECASE,
+    )
+    if len(gradient_matches) != len(variables):
+        raise ValueError("SU2_DOT_AD did not return one drag gradient per FFD variable")
+    gradient_values = {int(index): float(value) for index, value in gradient_matches}
+    if set(gradient_values) != set(range(len(variables))) or not all(
+        math.isfinite(value) for value in gradient_values.values()
+    ):
+        raise ValueError("SU2_DOT_AD returned incomplete or nonfinite drag gradients")
+    result["gradients"] = {
+        "DRAG": {
+            variable["name"]: gradient_values[index] for index, variable in enumerate(variables)
+        }
+    }
+    result["gradient_source"] = "SU2_CFD_AD + SU2_DOT_AD discrete adjoint"
+    result["adjoint_convergence"] = {
+        "status": "converged",
+        "residual_target_log10": target,
+        "final_log10_residuals": adjoint_residuals,
+    }
+    return result
+
+
 def read_frd(path, count):
     """Decode ASCII FRD records; recovery/averaging is performed by CalculiX itself."""
     fields = {}
@@ -757,7 +1040,9 @@ def read_frd(path, count):
 def main():
     request = json.loads(Path("request.json").read_text())
     operation_name = request["name"]
-    fluid = operation_name == "analysis.fluid_internal"
+    adjoint = operation_name == "optimization.adjoint"
+    fluid = operation_name == "analysis.fluid_internal" or adjoint
+    arguments = request["arguments"]["analysis"] if adjoint else request["arguments"]
     versions = (gmsh.__version__, meshio.__version__, np.__version__)
     version = subprocess.run(["ccx", "-v"], text=True, capture_output=True, timeout=10, check=False)
     if (
@@ -769,7 +1054,7 @@ def main():
 
     stage = "meshing"
     try:
-        mesh, metadata = mesh_geometry(request["arguments"], fluid=fluid)
+        mesh, metadata = mesh_geometry(arguments, fluid=fluid)
         result = {
             "backend": "gmsh/su2" if fluid else "gmsh/calculix",
             "gmsh_version": gmsh.__version__,
@@ -787,10 +1072,21 @@ def main():
             if version_file != [
                 "SU2 8.5.0",
                 "Source commit: 12eb826f049ef7f67df974dfcb44cf36ee07c0f8",
+                "Discrete adjoint: enabled",
             ]:
                 raise ValueError("SU2 runtime differs from the pinned qualified source version")
             result["su2_version"] = version_file[0].removeprefix("SU2 ")
-            result.update(solve_fluid(request["arguments"]))
+            if adjoint and not all(
+                Path(f"/opt/su2/bin/{name}").is_file()
+                for name in ("SU2_CFD_AD", "SU2_DOT_AD", "SU2_DEF")
+            ):
+                raise ValueError("SU2 worker image is missing discrete-adjoint executables")
+            if adjoint:
+                stage = "adjoint"
+                result.update(solve_fluid_adjoint(arguments, request["arguments"]))
+                result["mesh"].update(result["deformed_mesh_quality"])
+            else:
+                result.update(solve_fluid(arguments))
         elif operation_name != "mesh.generate":
             result["calculix_version"] = "2.21"
             stage = "solving"
@@ -874,6 +1170,7 @@ def main():
         }
         if fluid:
             manifest["su2"] = "8.5.0"
+            manifest["su2_discrete_adjoint"] = "enabled"
             manifest["su2_version_sha256"] = hashlib.sha256(
                 Path("/opt/su2/version.txt").read_bytes()
             ).hexdigest()

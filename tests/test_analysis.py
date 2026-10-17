@@ -43,7 +43,7 @@ def qualified_analysis():
                 "10",
                 "/opt/analysis/bin/python",
                 "-c",
-                "import gmsh, meshio, numpy; from pathlib import Path; assert (gmsh.__version__,meshio.__version__,numpy.__version__)==('4.15.2','5.3.5','2.2.6'); assert Path('/opt/su2/version.txt').read_text().splitlines()==['SU2 8.5.0','Source commit: 12eb826f049ef7f67df974dfcb44cf36ee07c0f8']; print('qualified-analysis-runtime')",
+                "import gmsh, meshio, numpy; from pathlib import Path; assert (gmsh.__version__,meshio.__version__,numpy.__version__)==('4.15.2','5.3.5','2.2.6'); assert Path('/opt/su2/version.txt').read_text().splitlines()==['SU2 8.5.0','Source commit: 12eb826f049ef7f67df974dfcb44cf36ee07c0f8','Discrete adjoint: enabled']; assert all(Path('/opt/su2/bin/'+name).is_file() for name in ('SU2_CFD_AD','SU2_DOT_AD','SU2_DEF')); print('qualified-analysis-runtime')",
             ],
             capture_output=True,
             timeout=20,

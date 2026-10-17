@@ -1,23 +1,26 @@
 # Qualified analysis worker
 
 The application stays in the repository `.venv`. This isolated Linux/amd64 worker uses
-Gmsh 4.15.2, CalculiX 2.21, SU2 8.5.0, meshio 5.3.5 and NumPy 2.2.6 under Python 3.12. The pinned
+Gmsh 4.15.2, CalculiX 2.21, SU2 8.5.0 with reverse-mode automatic differentiation,
+meshio 5.3.5 and NumPy 2.2.6 under Python 3.12. It includes `SU2_CFD_AD`, `SU2_DOT_AD`
+and `SU2_DEF`. The pinned
 Gmsh SDK has no Linux arm64 wheel; Apple Silicon runs this image through Docker's amd64
 support. The supplemental Linux OpenCASCADE lock supports the required CI pipeline;
 its platform run is checked by CI rather than assumed from the macOS qualification.
-Qualification applies to these versions and the bounded cases in spec 28. Internal flow
-covers one or more fluid volumes, named planar multi-ports/branches, laminar/SA/SST models and steady/dual-time transient flow with no-slip walls. See specs [28](../../docs/specifications/28-meshing-and-linear-analysis.md) and [29](../../docs/specifications/29-analysis-verification.md) for qualification and residual-versus-physical-adequacy boundaries. Other CFD models remain unsupported.
+Qualification applies to these versions and the bounded cases in specs 28–30. Internal flow
+covers one or more fluid volumes, named planar multi-ports/branches, laminar/SA/SST models and steady/dual-time transient flow with no-slip walls. The new shape-adjoint path is limited to steady laminar internal-flow drag with user-declared SU2 FFD control points. It preserves the source CAD revision and returns the optimized solver mesh; it does not claim CAD-parameter gradients. See specs [28](../../docs/specifications/28-meshing-and-linear-analysis.md), [29](../../docs/specifications/29-analysis-verification.md), and [30](../../docs/specifications/30-design-optimization.md) for qualification and residual-versus-physical-adequacy boundaries. Other CFD models remain unsupported.
 
 ```sh
 uv pip install --python .venv/bin/python -r requirements-engineering.lock
 docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0 worker-envs/analysis
-UGDE_REQUIRE_OCC=1 UGDE_REQUIRE_ANALYSIS=1 .venv/bin/pytest -q tests/test_analysis.py
+UGDE_REQUIRE_OCC=1 UGDE_REQUIRE_ANALYSIS=1 .venv/bin/pytest -q tests/test_analysis.py tests/test_optimization.py
 ```
 
 `os-packages-amd64.lock` pins every Debian package; the Python lock has hashes. Retained
 runtime evidence includes actual versions, OS inventory and worker/source checksums.
 Requalify updates deliberately. Native work runs offline with resource limits and an
-independent 180-second container watchdog. No system Python installation is modified.
+independent 600-second container watchdog (the host retains a 180-second limit for ordinary
+analysis runs; direct/adjoint/projection evaluations have a 600-second host limit). No system Python installation is modified.
 
 For queued analysis, run the specified broker and worker on the same host/data directory:
 

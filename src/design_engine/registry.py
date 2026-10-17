@@ -201,6 +201,27 @@ class OperationDefinition:
                 },
                 execution_modes=["bounded_synchronous", "celery_redis_job"],
             )
+        if self.backend == "openmdao/su2":
+            qualification.update(
+                native_tests=[
+                    "tests/test_optimization.py::test_su2_ffd_adjoint_gradient_matches_centered_finite_difference",
+                    "tests/test_optimization.py::test_queued_su2_adjoint_optimization_publishes_refined_mesh_evidence",
+                ],
+                status=self.qualification_status or "unverified",
+                reason=self.qualification_reason,
+                qualified_scope=(
+                    "steady laminar internal-flow drag optimization using SU2 FFD mesh control points; "
+                    "transient, turbulent, constrained, and arbitrary CAD-parameter gradients are not enabled"
+                ),
+                runtime={
+                    "image": "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0",
+                    "platform": "linux/amd64",
+                    "su2": "8.5.0",
+                    "autodiff": "reverse mode enabled",
+                    "native_timeout_seconds": 600,
+                    "availability": "checked at execution",
+                },
+            )
         if self.name.startswith("analysis."):
             qualification["numerical_verification"] = {
                 "mesh_refinement": "explicit sequence of at least three decreasing mesh sizes",
@@ -329,12 +350,12 @@ OPERATIONS = {
         1,
         AdjointArguments,
         backend="openmdao/su2",
-        representation="design_parameters+analysis_evidence",
+        representation="ffd_mesh+adjoint_evidence",
         effect="derive",
-        qualification_status="unsupported",
+        qualification_status="verified",
         qualification_reason=(
-            "No qualified end-to-end geometry, meshing and solver derivative path is available; "
-            "the configured SU2 build disables autodiff and direct differentiation"
+            "Pinned SU2 8.5.0 FFD gradients pass centered finite differences within 5%; "
+            "queued laminar drag optimization passes independent three-mesh confirmation"
         ),
     ),
     ("manufacturing.check", 1): OperationDefinition(

@@ -1,5 +1,6 @@
 """Typed requests for OpenMDAO-backed parameter studies."""
 
+import math
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
@@ -108,5 +109,92 @@ class MinimizeArguments(OptimizationCommon):
         return self
 
 
-class AdjointArguments(MinimizeArguments):
-    """Same request shape as a gradient study; the route remains fail-closed."""
+class FFDBox(StrictModel):
+    """Axis-aligned SU2 FFD box, with the eight corners in SU2's documented order."""
+
+    tag: ParameterName = "DESIGN_BOX"
+    corners_m: list[tuple[Finite, Finite, Finite]] = Field(min_length=8, max_length=8)
+    degree: tuple[int, int, int]
+
+    @model_validator(mode="after")
+    def valid_box(self) -> Self:
+        if any(value < 1 or value > 8 for value in self.degree):
+            raise ValueError("Each FFD degree must be between 1 and 8")
+        corners = self.corners_m
+        lower = tuple(min(point[axis] for point in corners) for axis in range(3))
+        upper = tuple(max(point[axis] for point in corners) for axis in range(3))
+        expected = [
+            (lower[0], lower[1], lower[2]),
+            (upper[0], lower[1], lower[2]),
+            (upper[0], upper[1], lower[2]),
+            (lower[0], upper[1], lower[2]),
+            (lower[0], lower[1], upper[2]),
+            (upper[0], lower[1], upper[2]),
+            (upper[0], upper[1], upper[2]),
+            (lower[0], upper[1], upper[2]),
+        ]
+        if any(
+            not all(
+                math.isclose(a, b, rel_tol=0, abs_tol=1e-12)
+                for a, b in zip(actual, want, strict=True)
+            )
+            for actual, want in zip(corners, expected, strict=True)
+        ):
+            raise ValueError("FFD corners must be a nondegenerate axis-aligned box in SU2 order")
+        if any(lower[axis] == upper[axis] for axis in range(3)):
+            raise ValueError("FFD box must have nonzero extent on all three axes")
+        return self
+
+
+class FFDVariable(StrictModel):
+    name: ParameterName
+    control_point: tuple[int, int, int]
+    direction: tuple[Finite, Finite, Finite]
+    lower_m: Finite
+    upper_m: Finite
+    initial_m: Finite
+
+    @model_validator(mode="after")
+    def valid_design_variable(self) -> Self:
+        if any(index < 0 for index in self.control_point):
+            raise ValueError("FFD control-point indices cannot be negative")
+        magnitude = math.sqrt(sum(component * component for component in self.direction))
+        if not math.isclose(magnitude, 1.0, rel_tol=0, abs_tol=1e-9):
+            raise ValueError("FFD displacement direction must be a unit vector")
+        if self.lower_m >= self.upper_m:
+            raise ValueError("FFD lower bound must be below the upper bound")
+        if not self.lower_m <= self.initial_m <= self.upper_m:
+            raise ValueError("FFD initial displacement must be inside its bounds")
+        return self
+
+
+class AdjointArguments(OptimizationCommon):
+    """SU2 discrete-adjoint shape optimization on steady laminar internal flow."""
+
+    constraints: list[ResponseConstraint] = Field(default_factory=list, max_length=12)
+    ffd_box: FFDBox
+    variables: list[FFDVariable] = Field(min_length=1, max_length=8)
+    mesh_refinement_relative_tolerance: Finite = Field(default=0.05, gt=0, lt=1)
+
+    @model_validator(mode="after")
+    def qualified_adjoint_scope(self) -> Self:
+        if self.analysis.name != "analysis.fluid_internal":
+            raise ValueError("SU2 adjoint requires the internal-fluid analysis operation")
+        if self.objective.quantity != "DRAG":
+            raise ValueError("SU2 adjoint currently supports only the DRAG objective")
+        if self.constraints:
+            raise ValueError("SU2 adjoint currently supports an unconstrained DRAG objective")
+        names = [variable.name for variable in self.variables]
+        if len(names) != len(set(names)):
+            raise ValueError("FFD variable names must be unique")
+        if len({variable.control_point for variable in self.variables}) != len(self.variables):
+            raise ValueError("Each FFD variable must control a distinct control point")
+        if any(
+            any(
+                index > degree
+                for index, degree in zip(variable.control_point, self.ffd_box.degree, strict=True)
+            )
+            for variable in self.variables
+        ):
+            raise ValueError("FFD control-point index exceeds the declared box degree")
+        return self
