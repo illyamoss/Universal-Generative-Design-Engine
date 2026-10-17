@@ -21,12 +21,30 @@ class AnalysisJobs:
 
     def submit(self, request: AnalysisRequest) -> dict[str, Any]:
         definition = OPERATIONS[(request.operation.name, request.operation.version)]
+        capability = definition.capability()
+        if capability.get("status") != "verified":
+            raise EngineError(
+                "unsupported_operation",
+                capability.get("reason", "Requested operation is not qualified"),
+                request.operation.id,
+            )
         try:
             arguments = definition.input_model.model_validate(
                 request.operation.arguments
             ).model_dump(mode="json")
         except ValidationError as exc:
             raise EngineError("invalid_input", str(exc)) from exc
+        if request.operation.name.startswith("optimization."):
+            analysis = arguments["analysis"]
+            analysis_definition = OPERATIONS.get((analysis["name"], 1))
+            if analysis_definition is None:
+                raise EngineError("unsupported_operation", "Analysis operation is unavailable")
+            try:
+                analysis["arguments"] = analysis_definition.input_model.model_validate(
+                    analysis["arguments"]
+                ).model_dump(mode="json")
+            except ValidationError as exc:
+                raise EngineError("invalid_input", str(exc), request.operation.id) from exc
         document = self.engine.revision(request.workspace_id, request.source_revision)["document"]
         obj = next(
             (item for item in document["objects"] if item["id"] == arguments["object_id"]), None

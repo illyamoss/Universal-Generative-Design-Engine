@@ -75,6 +75,11 @@ from design_engine.mesh_field_contracts import (
     MeshBooleanArguments,
     MeshImportArguments,
 )
+from design_engine.optimization_contracts import (
+    AdjointArguments,
+    MinimizeArguments,
+    SweepArguments,
+)
 from design_engine.parameter_bindings import input_schema
 
 
@@ -86,9 +91,29 @@ class OperationDefinition:
     backend: str = "manifold3d"
     representation: str = "manifold_mesh"
     effect: Literal["read", "derive", "mutate"] = "mutate"
+    qualification_status: Literal["verified", "unverified", "unsupported"] | None = None
+    qualification_reason: str | None = None
 
     def capability(self) -> dict[str, Any]:
-        qualification: dict[str, Any] = {"status": "verified"}
+        qualification: dict[str, Any] = {"status": self.qualification_status or "verified"}
+        if self.qualification_reason is not None:
+            qualification["reason"] = self.qualification_reason
+        if self.backend == "openmdao/scipy":
+            expected = {"openmdao": "3.45.1", "scipy": "1.18.1"}
+            try:
+                installed = {name: version(name) for name in expected}
+            except PackageNotFoundError:
+                qualification.update(
+                    status="unverified",
+                    reason="Install the optimization extra to enable OpenMDAO studies",
+                )
+            else:
+                qualification["backend_versions"] = installed
+                if installed != expected:
+                    qualification.update(
+                        status="unverified",
+                        reason="Optimization dependencies differ from the qualified versions",
+                    )
         if self.backend == "pyvista":
             try:
                 installed = {name: version(name) for name in ("pyvista", "vtk")}
@@ -282,6 +307,35 @@ OPERATIONS = {
         backend="gmsh/su2",
         representation="analysis_evidence",
         effect="derive",
+    ),
+    ("optimization.sweep", 1): OperationDefinition(
+        "optimization.sweep",
+        1,
+        SweepArguments,
+        backend="openmdao/scipy",
+        representation="design_parameters+analysis_evidence",
+        effect="derive",
+    ),
+    ("optimization.minimize", 1): OperationDefinition(
+        "optimization.minimize",
+        1,
+        MinimizeArguments,
+        backend="openmdao/scipy",
+        representation="design_parameters+analysis_evidence",
+        effect="derive",
+    ),
+    ("optimization.adjoint", 1): OperationDefinition(
+        "optimization.adjoint",
+        1,
+        AdjointArguments,
+        backend="openmdao/su2",
+        representation="design_parameters+analysis_evidence",
+        effect="derive",
+        qualification_status="unsupported",
+        qualification_reason=(
+            "No qualified end-to-end geometry, meshing and solver derivative path is available; "
+            "the configured SU2 build disables autodiff and direct differentiation"
+        ),
     ),
     ("manufacturing.check", 1): OperationDefinition(
         "manufacturing.check",

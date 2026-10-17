@@ -141,7 +141,7 @@ jobs:
           UGDE_REQUIRE_RENDER: '1'
           VTK_DEFAULT_OPENGL_WINDOW: vtkEGLRenderWindow
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: .venv/bin/pytest -q tests/test_analysis.py tests/test_analysis_jobs.py
+        run: .venv/bin/pytest -q tests/test_analysis.py tests/test_analysis_jobs.py tests/test_optimization.py
 
   viewer:
     runs-on: ubuntu-latest

@@ -80,6 +80,19 @@ def build_app(data_root: Path | None = None) -> FastAPI:
             return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
 
     @mcp.tool()
+    def engine_optimize(request: AnalysisRequest) -> dict[str, Any]:
+        """Queue a qualified OpenMDAO parameter sweep or derivative-free study."""
+        if not request.operation.name.startswith("optimization."):
+            return {
+                "status": "failed",
+                "error": {"code": "invalid_input", "message": "Expected optimization operation"},
+            }
+        try:
+            return jobs.submit(request)
+        except (EngineError, JobStoreError) as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
     def engine_run_async_simulation(request: AnalysisRequest) -> dict[str, Any]:
         """Queue the qualified CalculiX analysis through the shared job service."""
         if request.operation.name == "mesh.generate":
@@ -463,6 +476,21 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     @app.post("/api/jobs")
     def submit_analysis(request: AnalysisRequest) -> dict[str, Any]:
+        try:
+            return jobs.submit(request)
+        except (EngineError, JobStoreError) as exc:
+            raise HTTPException(
+                status_code=409 if exc.code.endswith("conflict") else 400,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+
+    @app.post("/api/optimize")
+    def optimize(request: AnalysisRequest) -> dict[str, Any]:
+        if not request.operation.name.startswith("optimization."):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_input", "message": "Expected optimization operation"},
+            )
         try:
             return jobs.submit(request)
         except (EngineError, JobStoreError) as exc:

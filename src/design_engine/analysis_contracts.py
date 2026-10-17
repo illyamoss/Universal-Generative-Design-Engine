@@ -337,7 +337,13 @@ class FluidArguments(MeshSettings):
 class AnalysisOperation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
     name: Literal[
-        "mesh.generate", "analysis.structural", "analysis.thermal", "analysis.fluid_internal"
+        "mesh.generate",
+        "analysis.structural",
+        "analysis.thermal",
+        "analysis.fluid_internal",
+        "optimization.sweep",
+        "optimization.minimize",
+        "optimization.adjoint",
     ]
     version: Literal[1] = 1
     arguments: dict[str, object]

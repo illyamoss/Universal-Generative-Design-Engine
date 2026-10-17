@@ -12,7 +12,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
@@ -21,6 +21,7 @@ from design_engine.adapters import assembly as assembly_adapter
 from design_engine.adapters import delivery as delivery_adapter
 from design_engine.adapters import inspection as inspection_adapter
 from design_engine.adapters import openvdb as openvdb_adapter
+from design_engine.adapters import optimization as optimization_adapter
 from design_engine.adapters.job_store import JobStore
 from design_engine.adapters.manifold import (
     BackendFailure,
@@ -84,6 +85,12 @@ from design_engine.mesh_field_contracts import (
     MeshImportArguments,
 )
 from design_engine.migrations import migrate
+from design_engine.optimization_contracts import (
+    ContinuousVariable,
+    MinimizeArguments,
+    SweepArguments,
+    SweepVariable,
+)
 from design_engine.parameter_bindings import resolve
 from design_engine.registry import ADVANCED_CAD_MODELS, CAD_CREATIONS, OPERATIONS
 
@@ -663,8 +670,328 @@ class Engine:
                 artifacts,
             )
 
+    def _run_optimization(
+        self,
+        request: AnalysisRequest,
+        arguments: SweepArguments | MinimizeArguments,
+        *,
+        cancelled: Any,
+        job: tuple[str, str] | None,
+    ) -> dict[str, Any]:
+        """Evaluate parameterized design candidates in isolated revision copies."""
+        operation = request.operation
+        payload = request.model_dump(mode="json")
+        payload["operation"]["arguments"] = arguments.model_dump(mode="json")
+        digest = self._fingerprint({"action": "optimization", **payload})
+        key = "optimization:" + request.idempotency_key
+        with self._connect() as connection:
+            prior = self._prior(connection, request.workspace_id, key, digest)
+            if prior is not None:
+                return prior
+
+        document = self.revision(request.workspace_id, request.source_revision)["document"]
+        object_by_id = {item["id"]: item for item in document["objects"]}
+        selected_object = object_by_id.get(arguments.object_id)
+        if selected_object is None:
+            raise EngineError("not_found", "Optimization object must exist in the pinned revision")
+        if selected_object["representation"] != "opencascade_brep":
+            raise EngineError(
+                "unsupported_representation", "Optimization requires authoritative CAD geometry"
+            )
+
+        definitions = document.get("parameter_definitions", {})
+        design_variables = cast(list[SweepVariable | ContinuousVariable], arguments.variables)
+        for variable in design_variables:
+            definition = definitions.get(variable.name)
+            if definition is None:
+                raise EngineError(
+                    "invalid_input", f"Optimization parameter {variable.name!r} is not defined"
+                )
+            if definition.get("expression") is not None:
+                raise EngineError(
+                    "invalid_input",
+                    f"Optimization parameter {variable.name!r} must be an independent value",
+                )
+            if definition.get("unit") != variable.unit:
+                raise EngineError(
+                    "invalid_input",
+                    f"Optimization parameter {variable.name!r} must use {definition.get('unit')}",
+                )
+
+        analysis = arguments.analysis
+        analysis_definition = OPERATIONS.get((analysis.name, 1))
+        if analysis_definition is None:
+            raise EngineError("unsupported_operation", "Analysis operation is unavailable")
+        try:
+            analysis_arguments = analysis_definition.input_model.model_validate(
+                analysis.arguments
+            ).model_dump(mode="json")
+        except ValidationError as exc:
+            raise EngineError("invalid_input", str(exc), operation.id) from exc
+        if analysis_arguments["object_id"] != arguments.object_id:
+            raise EngineError("invalid_input", "Analysis and optimization object_id must match")
+        verification = analysis_arguments.get("verification")
+        if not verification or not verification.get("mesh_sizes_mm"):
+            raise EngineError(
+                "invalid_input", "Optimization requires an explicit mesh-refinement study"
+            )
+        if analysis.name == "analysis.fluid_internal" and analysis_arguments.get("transient"):
+            if not verification.get("time_step_refinement_factors"):
+                raise EngineError(
+                    "invalid_input",
+                    "Transient optimization requires spatial and time-step refinement",
+                )
+        declared_quantities = {item["name"] for item in verification["quantities"]}
+        requested_quantities = {
+            arguments.objective.quantity,
+            *(item.quantity for item in arguments.constraints),
+        }
+        if not requested_quantities <= declared_quantities:
+            missing = sorted(requested_quantities - declared_quantities)
+            raise EngineError(
+                "invalid_input", f"Optimization responses require verified quantities: {missing}"
+            )
+        quantity_units = {item["name"]: item["unit"] for item in verification["quantities"]}
+        for constraint in arguments.constraints:
+            expected_unit = quantity_units[constraint.quantity]
+            if constraint.unit != expected_unit:
+                raise EngineError(
+                    "invalid_input",
+                    f"Constraint {constraint.quantity!r} must use {expected_unit}",
+                )
+
+        output_directory = Path(tempfile.mkdtemp(prefix="ugde-optimization-"))
+        output_artifacts: list[tuple[str, Path, str]] = []
+        candidate_count = 0
+
+        def evaluate_candidate(values: dict[str, float]) -> dict[str, Any]:
+            nonlocal candidate_count
+            if cancelled is not None and cancelled():
+                raise optimization_adapter.OptimizationCancelled("Optimization job cancelled")
+            candidate_count += 1
+            index = candidate_count
+            record: dict[str, Any] = {
+                "candidate": index,
+                "parameters": {
+                    variable.name: {"value": values[variable.name], "unit": variable.unit}
+                    for variable in arguments.variables
+                },
+                "status": "failed",
+                "adequacy": "not_evaluated",
+                "feasible": False,
+                "quantities": {},
+            }
+            with tempfile.TemporaryDirectory(prefix="ugde-candidate-") as candidate_root:
+                staged, _known_artifacts = self._staged_copy(Path(candidate_root) / "engine")
+                main_revision = staged.workspace(request.workspace_id)["main_revision"]
+                fork_request = ExecuteRequest.model_validate(
+                    {
+                        "workspace_id": request.workspace_id,
+                        "source_revision": request.source_revision,
+                        "target_pointer": "main",
+                        "expected_revision": main_revision,
+                        "idempotency_key": f"opt-fork-{index}",
+                        "operations": [
+                            {
+                                "id": "create-candidate",
+                                "name": "revision.fork",
+                                "version": 1,
+                                "arguments": {"pointer": "optimization_candidate"},
+                            }
+                        ],
+                    }
+                )
+                staged.execute(fork_request)
+                candidate_revision = request.source_revision
+                set_operations = [
+                    {
+                        "id": f"set_{index}_{position}",
+                        "name": "document.set_parameter",
+                        "version": 1,
+                        "arguments": {
+                            "name": variable.name,
+                            "definition": {"value": values[variable.name], "unit": variable.unit},
+                        },
+                    }
+                    for position, variable in enumerate(design_variables)
+                ]
+                mutation = ExecuteRequest.model_validate(
+                    {
+                        "workspace_id": request.workspace_id,
+                        "source_revision": candidate_revision,
+                        "target_pointer": "optimization_candidate",
+                        "expected_revision": candidate_revision,
+                        "idempotency_key": f"opt-candidate-{index}",
+                        "operations": set_operations,
+                    }
+                )
+                changed = staged.execute(mutation)
+                candidate_revision = changed["result_revision"]
+                candidate_analysis = AnalysisRequest.model_validate(
+                    {
+                        "workspace_id": request.workspace_id,
+                        "source_revision": candidate_revision,
+                        "idempotency_key": f"opt-analysis-{index}",
+                        "operation": {
+                            "id": "candidate-analysis",
+                            "name": analysis.name,
+                            "version": 1,
+                            "arguments": analysis_arguments,
+                        },
+                    }
+                )
+                result = staged.analyze(candidate_analysis, _cancelled=cancelled)
+                if result.get("error", {}).get("code") == "job_cancelled":
+                    raise optimization_adapter.OptimizationCancelled("Optimization job cancelled")
+                record["analysis_status"] = result["status"]
+                analysis_output = result.get("outputs", {}).get("candidate-analysis", {})
+                measurements = analysis_output.get("measurements", {})
+                record["analysis_execution_id"] = result.get("execution_id")
+                record["adequacy"] = measurements.get("solution_adequacy", "not_evaluated")
+                record["mesh_adequacy"] = measurements.get("mesh_adequacy", "not_evaluated")
+                record["temporal_adequacy"] = measurements.get("temporal_adequacy", "not_evaluated")
+                record["quantities"] = measurements.get("quantities", {})
+                if result["status"] != "succeeded":
+                    record["error"] = result.get("error", {}).get("message", "Analysis failed")
+                else:
+                    record["status"] = "succeeded"
+                    checks = []
+                    for constraint in arguments.constraints:
+                        measurement = record["quantities"].get(constraint.quantity, {}).get("value")
+                        passed = isinstance(measurement, (int, float))
+                        if passed and constraint.minimum is not None:
+                            passed = measurement >= constraint.minimum
+                        if passed and constraint.maximum is not None:
+                            passed = measurement <= constraint.maximum
+                        checks.append(
+                            {
+                                "quantity": constraint.quantity,
+                                "unit": constraint.unit,
+                                "value": measurement,
+                                "minimum": constraint.minimum,
+                                "maximum": constraint.maximum,
+                                "status": "pass" if passed else "fail",
+                            }
+                        )
+                    record["constraints"] = checks
+                    record["feasible"] = record["adequacy"] == "pass" and all(
+                        item["status"] == "pass" for item in checks
+                    )
+                package_id = analysis_output.get("package_artifact_id") or analysis_output.get(
+                    "diagnostic_artifact_id"
+                )
+                if package_id:
+                    package_path = output_directory / f"candidate_{index:03d}_analysis.zip"
+                    shutil.copyfile(staged.artifact(request.workspace_id, package_id), package_path)
+                    output_artifacts.append(
+                        (
+                            f"candidate_{index:03d}_analysis_artifact_id",
+                            package_path,
+                            "application/zip",
+                        )
+                    )
+            if cancelled is not None and cancelled():
+                raise optimization_adapter.OptimizationCancelled("Optimization job cancelled")
+            return record
+
+        try:
+            if operation.name == "optimization.sweep":
+                assert isinstance(arguments, SweepArguments)
+                mode = "sweep"
+            else:
+                assert isinstance(arguments, MinimizeArguments)
+                mode = "minimize"
+            candidates, driver = optimization_adapter._run_problem(
+                arguments, design_variables, evaluate_candidate, mode=mode
+            )
+            successful = [item for item in candidates if item.get("feasible")]
+            reverse = arguments.objective.direction == "maximize"
+            successful.sort(
+                key=lambda item: float(item["quantities"][arguments.objective.quantity]["value"]),
+                reverse=reverse,
+            )
+            report: dict[str, Any] = {
+                "status": "completed",
+                "mode": mode,
+                "driver": driver,
+                "backend_versions": optimization_adapter.versions(),
+                "source_revision": request.source_revision,
+                "object_id": arguments.object_id,
+                "objective": arguments.objective.model_dump(mode="json"),
+                "constraints": [item.model_dump(mode="json") for item in arguments.constraints],
+                "evaluations": candidates,
+                "selected_candidate": None,
+                "optimization_status": "no_feasible_candidate",
+                "best_candidate_confirmed": False,
+            }
+            if successful:
+                proposed = successful[0]
+                confirmation = evaluate_candidate(
+                    {
+                        variable.name: proposed["parameters"][variable.name]["value"]
+                        for variable in design_variables
+                    }
+                )
+                quantity_spec = next(
+                    item
+                    for item in verification["quantities"]
+                    if item["name"] == arguments.objective.quantity
+                )
+                coarse = float(proposed["quantities"][arguments.objective.quantity]["value"])
+                fine = (
+                    confirmation.get("quantities", {})
+                    .get(arguments.objective.quantity, {})
+                    .get("value")
+                )
+                stable = isinstance(fine, (int, float)) and abs(float(fine) - coarse) <= (
+                    quantity_spec["absolute_tolerance"]
+                    + quantity_spec["relative_tolerance"] * max(abs(float(fine)), abs(coarse))
+                )
+                report["confirmation"] = {**confirmation, "objective_stable": stable}
+                if confirmation.get("feasible") and stable:
+                    report["selected_candidate"] = confirmation["parameters"]
+                    report["optimization_status"] = "best_candidate_confirmed"
+                    report["best_candidate_confirmed"] = True
+                else:
+                    report["optimization_status"] = "candidate_confirmation_failed"
+            report_path = output_directory / "optimization_report.json"
+            report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            output_artifacts.append(("report_artifact_id", report_path, "application/json"))
+            total_bytes = sum(path.stat().st_size for _, path, _ in output_artifacts)
+            if total_bytes > 256 * 1024 * 1024:
+                raise EngineError("resource_limit", "Optimization evidence exceeds 256 MiB")
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "outputs": {
+                    operation.id: {
+                        "measurements": report,
+                        "object_id": arguments.object_id,
+                        "source_artifact_id": selected_object["native_artifact_id"],
+                    }
+                },
+            }
+            return self._commit_evidence(
+                request.workspace_id,
+                request.source_revision,
+                key,
+                digest,
+                operation.id,
+                result,
+                output_artifacts,
+                job=job,
+            )
+        finally:
+            shutil.rmtree(output_directory, ignore_errors=True)
+
     def analyze(
-        self, request: AnalysisRequest, *, _job: tuple[str, str] | None = None
+        self,
+        request: AnalysisRequest,
+        *,
+        _job: tuple[str, str] | None = None,
+        _cancelled: Any = None,
     ) -> dict[str, Any]:
         """Derive a bounded native mesh/solution and preserve exact inputs and diagnostics."""
         operation = request.operation
@@ -677,6 +1004,51 @@ class Engine:
             raise EngineError("invalid_input", str(exc), operation.id) from exc
         payload = request.model_dump(mode="json")
         payload["operation"]["arguments"] = arguments
+        cancelled = _cancelled
+        if _job is not None:
+
+            def cancellation_requested() -> bool:
+                return JobStore(self.database).stopped(request.workspace_id, _job[0], _job[1])
+
+            cancelled = cancellation_requested
+        if operation.name == "optimization.adjoint":
+            raise EngineError(
+                "unsupported_operation",
+                definition.capability().get("reason", "Adjoint optimization is unsupported"),
+                operation.id,
+            )
+        if operation.name in {"optimization.sweep", "optimization.minimize"}:
+            if _job is None:
+                raise EngineError(
+                    "invalid_input", "Optimization must run through the queued job interface"
+                )
+            parsed_arguments = cast(
+                SweepArguments | MinimizeArguments,
+                definition.input_model.model_validate(arguments),
+            )
+            analysis_arguments = parsed_arguments.analysis.arguments
+            analysis_def = OPERATIONS[(parsed_arguments.analysis.name, 1)]
+            try:
+                normalized_analysis = analysis_def.input_model.model_validate(
+                    analysis_arguments
+                ).model_dump(mode="json")
+            except ValidationError as exc:
+                raise EngineError("invalid_input", str(exc), operation.id) from exc
+            parsed_arguments = parsed_arguments.model_copy(
+                update={
+                    "analysis": parsed_arguments.analysis.model_copy(
+                        update={"arguments": normalized_analysis}
+                    )
+                }
+            )
+            try:
+                return self._run_optimization(
+                    request, parsed_arguments, cancelled=cancelled, job=_job
+                )
+            except optimization_adapter.OptimizationCancelled as exc:
+                raise EngineError("job_cancelled", str(exc), operation.id) from exc
+            except optimization_adapter.OptimizationFailure as exc:
+                raise EngineError("backend_failure", str(exc), operation.id) from exc
         digest = self._fingerprint({"action": "analysis", **payload})
         key = "analysis:" + request.idempotency_key
         with self._connect() as connection:
@@ -708,13 +1080,7 @@ class Engine:
             try:
                 evidence = analysis_adapter.run(
                     temporary,
-                    cancelled=(
-                        lambda: JobStore(self.database).stopped(
-                            request.workspace_id, _job[0], _job[1]
-                        )
-                    )
-                    if _job is not None
-                    else None,
+                    cancelled=cancelled,
                     job_id=_job[0] if _job else None,
                 )
             except analysis_adapter.AnalysisCancelled as exc:
