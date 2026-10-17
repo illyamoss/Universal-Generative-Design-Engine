@@ -51,109 +51,23 @@ async function createScene(request: APIRequestContext, count: number) {
 }
 
 async function open(page: Page, workspaceId: string) {
-  await page.getByRole("textbox", { name: "Workspace ID" }).fill(workspaceId);
-  await page.getByRole("button", { name: "Open", exact: true }).click();
+  const url = `/#${encodeURIComponent(workspaceId)}`;
+  if (page.url().endsWith(url)) await page.reload();
+  else await page.goto(url);
 }
 
-test("keeps inspection reachable on a narrow viewport", async ({ page, request }) => {
-  const scene = await createScene(request, 1);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-  await open(page, scene.workspaceId);
-
-  const panel = page.locator("#inspection");
-  await expect(panel).toBeVisible();
-  const panelBox = await panel.boundingBox();
-  const canvasBox = await page.locator("canvas").boundingBox();
-  expect(panelBox).not.toBeNull();
-  expect(canvasBox).not.toBeNull();
-  expect(panelBox!.x).toBeGreaterThan(0);
-  expect(panelBox!.y).toBeGreaterThan(100);
-  expect(panelBox!.y + panelBox!.height).toBeLessThan(844);
-  expect(canvasBox!.width).toBe(390);
-  expect(canvasBox!.height).toBe(844);
-  await expect(page.getByLabel("Selected object", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Show analysis field")).toBeVisible();
-});
-
-test("inspection controls isolate, clip and reset when a revision loads", async ({
+test("shows only a full-screen preview and status on a narrow viewport", async ({
   page,
   request,
 }) => {
-  const scene = await createScene(request, 2);
-  await page.goto("/");
-  await open(page, scene.workspaceId);
-  await expect(page.locator("#status")).toContainText(scene.revisionId);
-  const initialCanvas = await page.locator("canvas").screenshot();
-  const selected = page.getByLabel("Selected object", { exact: true });
-  const options = selected.locator("option");
-  await expect(options).toHaveCount(3);
-  const value = await options.nth(1).getAttribute("value");
-  if (!value) throw new Error("Object option has no identifier");
-  await selected.selectOption(value);
-  await page.getByLabel("Isolate selected object").check();
-  await page.getByLabel("Clipping axis").selectOption("X");
-  await page.getByLabel("Clipping position in millimeters").fill("8");
-  await expect
-    .poll(async () => Buffer.compare(initialCanvas, await page.locator("canvas").screenshot()))
-    .not.toBe(0);
-  await page.getByLabel("Camera view").selectOption("Top");
-  await page.getByRole("button", { name: "Fit design" }).click();
-  await expect(page.locator("canvas")).toBeVisible();
-  await page.getByRole("button", { name: "Open", exact: true }).click();
-  await expect(page.locator("#status")).toContainText(scene.revisionId);
-  await expect(page.getByLabel("Isolate selected object")).not.toBeChecked();
-  await expect(page.getByLabel("Clipping axis")).toHaveValue("");
-  await expect(selected).toHaveValue("");
-});
-
-test("loads a revision-pinned analysis surface and can clear it", async ({ page, request }) => {
-  const scene = await createScene(request, 1);
-  await page.route("**/api/inspect", async (route) => {
-    const body = record(route.request().postDataJSON());
-    expect(body.source_revision).toBe(scene.revisionId);
-    const operation = record(body.operation);
-    expect(operation.name).toBe("inspection.result_overlay");
-    const arguments_ = record(operation.arguments);
-    expect(arguments_.field).toBe("NDTEMP");
-    expect(arguments_.analysis_execution_id).toBe("thermal-run");
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        status: "succeeded",
-        outputs: {
-          overlay: {
-            artifact_id: scene.artifacts[0],
-            measurements: {
-              field: "NDTEMP",
-              component_name: "NDTEMP",
-              field_unit: "K",
-              visible_field_range: [300, 400],
-            },
-          },
-        },
-      }),
-    });
-  });
-  await page.goto(`/#${scene.workspaceId}`);
-  await expect(page.locator("#status")).toContainText(scene.revisionId);
-  const fields = await page
-    .getByLabel("Analysis field", { exact: true })
-    .locator("option")
-    .allTextContents();
-  expect(fields).toContain("Pressure");
-  expect(fields).toContain("Velocity");
-  const objectId = scene.objectIds[0];
-  if (!objectId) throw new Error("Expected one selected object");
-  await page.getByLabel("Selected object", { exact: true }).selectOption(objectId);
-  await page.getByLabel("Analysis execution ID").fill("thermal-run");
-  await page.getByLabel("Analysis field", { exact: true }).selectOption("NDTEMP");
-  await page.getByRole("button", { name: "Show analysis field" }).click();
-  await expect(page.getByLabel("Analysis field status")).toContainText("NDTEMP.NDTEMP · K");
-  await expect(page.getByLabel("Field legend")).toBeVisible();
-  await page.getByRole("button", { name: "Clear analysis field" }).click();
-  await expect(page.getByLabel("Field legend")).toBeHidden();
+  const design = await createScene(request, 1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, design.workspaceId);
+  await expect(page.locator("#status")).toContainText(design.revisionId);
+  await expect(page.locator("button, input, select, #inspection")).toHaveCount(0);
+  const canvas = await page.locator("#canvas").boundingBox();
+  expect(canvas?.width).toBe(390);
+  expect(canvas?.height).toBe(844);
 });
 
 test("loads every real object preview before announcing a revision", async ({ page, request }) => {
@@ -565,9 +479,6 @@ test("loads a prescribed CAD joint configuration as separate parts", async ({ pa
   await page.goto(`/#${workspaceId}`);
   await expect(page.locator("#status")).toHaveText(
     `Revision ${text(result.result_revision)} · 2 objects`,
-  );
-  await expect(page.getByLabel("Selected object", { exact: true }).locator("option")).toHaveCount(
-    3,
   );
   await expect(page.locator("canvas")).toBeVisible();
 });

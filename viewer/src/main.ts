@@ -2,116 +2,49 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { disposeObject, loadPreviews, revisionPreviews, workspaceRevision } from "./scene";
-import { InspectionControls, type ResultOverlay } from "./inspection";
 import "./style.css";
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("Viewer root is missing");
-app.innerHTML = `<div id="status">Enter a workspace ID to view its latest design.</div><form id="form"><input id="workspace" aria-label="Workspace ID" placeholder="Workspace ID" /><button>Open</button></form><aside id="inspection" aria-label="Inspection controls" hidden></aside><canvas id="canvas"></canvas>`;
+app.innerHTML = `<canvas id="canvas" aria-label="Interactive design preview"></canvas><div id="status" role="status">Open a workspace URL to preview its design.</div><div id="hint" aria-hidden="true">Drag to orbit · Scroll to zoom · Right-drag to pan</div>`;
 const status = document.querySelector<HTMLElement>("#status")!;
-const form = document.querySelector<HTMLFormElement>("#form")!;
-const input = document.querySelector<HTMLInputElement>("#workspace")!;
 const canvas = document.querySelector<HTMLCanvasElement>("#canvas")!;
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: true,
+  powerPreference: "high-performance",
+});
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.35;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x101923);
-const camera = new THREE.PerspectiveCamera(45, 1, 0.001, 1000);
+scene.background = new THREE.Color(0x777b80);
+scene.fog = new THREE.Fog(0x777b80, 1, 100);
+const camera = new THREE.PerspectiveCamera(42, 1, 0.001, 1000);
 camera.position.set(0.05, 0.05, 0.05);
 camera.up.set(0, 0, 1);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2));
-const light = new THREE.DirectionalLight(0xffffff, 2);
-light.position.set(1, 2, 3);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x535960, 2.1));
+const light = new THREE.DirectionalLight(0xfff7ea, 3.2);
+light.position.set(3, -4, 8);
+light.castShadow = true;
+light.shadow.mapSize.set(2048, 2048);
+light.shadow.bias = -0.0001;
+light.shadow.normalBias = 0.02;
+light.shadow.radius = 3;
 scene.add(light);
+const rimLight = new THREE.DirectionalLight(0xcbd9e7, 1.1);
+rimLight.position.set(-5, 3, 4);
+scene.add(rimLight);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
-const inspection = new InspectionControls(
-  document.querySelector<HTMLElement>("#inspection")!,
-  renderer,
-  camera,
-  controls,
-);
+controls.dampingFactor = 0.08;
 const loader = new GLTFLoader();
-let currentWorkspaceId = "";
-let currentRevisionId = "";
-inspection.setResultLoader(
-  async (objectId, executionId, field, component): Promise<ResultOverlay> => {
-    const response = await fetch("/api/inspect", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        workspace_id: currentWorkspaceId,
-        source_revision: currentRevisionId,
-        idempotency_key: crypto.randomUUID(),
-        operation: {
-          id: "viewer-result-overlay",
-          name: "inspection.result_overlay",
-          arguments: {
-            object_ids: [objectId],
-            unit: "mm",
-            analysis_execution_id: executionId,
-            field,
-            component,
-          },
-        },
-      }),
-    });
-    const payload: unknown = await response.json();
-    if (!response.ok) {
-      const detail =
-        typeof payload === "object" && payload !== null && "detail" in payload
-          ? (payload as { detail?: { message?: string } }).detail?.message
-          : undefined;
-      throw new Error(detail ?? "The field could not be derived for this revision");
-    }
-    if (
-      typeof payload !== "object" ||
-      payload === null ||
-      !("outputs" in payload) ||
-      typeof payload.outputs !== "object" ||
-      payload.outputs === null
-    ) {
-      throw new Error("The analysis field response is invalid");
-    }
-    const output = (payload.outputs as Record<string, unknown>).overlay;
-    if (
-      typeof output !== "object" ||
-      output === null ||
-      !("artifact_id" in output) ||
-      typeof output.artifact_id !== "string" ||
-      !("measurements" in output) ||
-      typeof output.measurements !== "object" ||
-      output.measurements === null
-    ) {
-      throw new Error("The analysis field artifact is missing");
-    }
-    const measurements = output.measurements as Record<string, unknown>;
-    if (
-      typeof measurements.field !== "string" ||
-      typeof measurements.component_name !== "string" ||
-      typeof measurements.field_unit !== "string" ||
-      !Array.isArray(measurements.visible_field_range) ||
-      measurements.visible_field_range.length !== 2 ||
-      typeof measurements.visible_field_range[0] !== "number" ||
-      typeof measurements.visible_field_range[1] !== "number"
-    ) {
-      throw new Error("The analysis field metadata is invalid");
-    }
-    const artifactPath = `/api/workspaces/${encodeURIComponent(currentWorkspaceId)}/artifacts/${encodeURIComponent(output.artifact_id)}`;
-    const artifact = await fetch(artifactPath);
-    if (!artifact.ok) throw new Error("The analysis field mesh could not be loaded");
-    const gltf = await loader.parseAsync(await artifact.arrayBuffer(), "");
-    return {
-      object: gltf.scene,
-      field: measurements.field,
-      componentName: measurements.component_name,
-      unit: measurements.field_unit,
-      range: [measurements.visible_field_range[0], measurements.visible_field_range[1]],
-    };
-  },
-);
 let model: THREE.Object3D | null = null;
+let ground: THREE.Group | null = null;
 let generation = 0;
 let pending: AbortController | undefined;
 let displayed = "";
@@ -132,6 +65,52 @@ function animate() {
   renderer.render(scene, camera);
 }
 animate();
+
+function setGround(bounds: THREE.Box3, radius: number): void {
+  if (ground) {
+    ground.removeFromParent();
+    disposeObject(ground);
+  }
+  const center = bounds.getCenter(new THREE.Vector3());
+  const size = Math.max(radius * 8, 0.08);
+  const elevation = bounds.min.z - Math.max(radius * 0.015, 0.0001);
+  const next = new THREE.Group();
+  next.name = "Ground grid";
+  const shadowMaterial = new THREE.ShadowMaterial({ color: 0x25292d, opacity: 0.18 });
+  shadowMaterial.depthWrite = false;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(size, size), shadowMaterial);
+  floor.receiveShadow = true;
+  floor.position.set(center.x, center.y, elevation);
+  next.add(floor);
+  const grid = new THREE.GridHelper(size, 40, 0x565b60, 0x676c71);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.set(center.x, center.y, elevation + radius * 0.003);
+  for (const material of Array.isArray(grid.material) ? grid.material : [grid.material]) {
+    material.transparent = true;
+    material.opacity = 0.33;
+    material.depthWrite = false;
+  }
+  next.add(grid);
+  ground = next;
+  scene.add(next);
+  const shadowExtent = radius * 2.5;
+  light.target.position.copy(center);
+  scene.add(light.target);
+  light.position.copy(center).add(new THREE.Vector3(radius * 2, -radius * 3, radius * 5));
+  light.shadow.camera.left = -shadowExtent;
+  light.shadow.camera.right = shadowExtent;
+  light.shadow.camera.top = shadowExtent;
+  light.shadow.camera.bottom = -shadowExtent;
+  light.shadow.camera.near = Math.max(radius * 0.01, 0.001);
+  light.shadow.camera.far = radius * 12;
+  light.shadow.normalBias = radius * 0.002;
+  light.shadow.camera.updateProjectionMatrix();
+  light.shadow.needsUpdate = true;
+  if (scene.fog instanceof THREE.Fog) {
+    scene.fog.near = radius * 5;
+    scene.fog.far = radius * 14;
+  }
+}
 
 async function openWorkspace(workspaceId: string) {
   const current = ++generation;
@@ -170,17 +149,25 @@ async function openWorkspace(workspaceId: string) {
       disposeObject(group);
       throw new Error("Object previews contain no visible geometry");
     }
-    currentWorkspaceId = workspaceId;
-    currentRevisionId = revisionId;
-    inspection.setContext(revisionId);
-    inspection.setModel(group, objects);
-    if (model) disposeObject(model);
+    group.traverse((node) => {
+      if (node instanceof THREE.Mesh) node.castShadow = true;
+    });
+    if (model) {
+      model.removeFromParent();
+      disposeObject(model);
+    }
     model = group;
     scene.add(model);
     const center = bounds.getCenter(new THREE.Vector3());
     const radius = Math.max(bounds.getSize(new THREE.Vector3()).length(), 0.01);
+    setGround(bounds, radius);
     controls.target.copy(center);
-    camera.position.copy(center.clone().add(new THREE.Vector3(radius, radius, radius)));
+    const verticalHalfAngle = THREE.MathUtils.degToRad(camera.fov / 2);
+    const horizontalHalfAngle = Math.atan(Math.tan(verticalHalfAngle) * camera.aspect);
+    const distance = (radius * 0.65) / Math.sin(Math.min(verticalHalfAngle, horizontalHalfAngle));
+    camera.position.copy(
+      center.clone().add(new THREE.Vector3(1, -1, 0.8).normalize().multiplyScalar(distance)),
+    );
     camera.near = radius / 1000;
     camera.far = radius * 1000;
     camera.updateProjectionMatrix();
@@ -197,20 +184,16 @@ window.addEventListener("pagehide", (event) => {
   pending?.abort();
   cancelAnimationFrame(frame);
   if (model) disposeObject(model);
+  if (ground) disposeObject(ground);
   controls.dispose();
   renderer.dispose();
   window.removeEventListener("resize", resize);
+  window.removeEventListener("hashchange", openLocation);
 });
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const id = input.value.trim();
-  if (id) {
-    window.location.hash = encodeURIComponent(id);
-    void openWorkspace(id);
-  }
-});
-if (window.location.hash.length > 1) {
-  const id = decodeURIComponent(window.location.hash.slice(1));
-  input.value = id;
-  void openWorkspace(id);
+function openLocation(): void {
+  const workspaceId = decodeURIComponent(window.location.hash.slice(1)).trim();
+  if (workspaceId) void openWorkspace(workspaceId);
+  else status.textContent = "Open this page with #<workspace-id> to preview a design.";
 }
+window.addEventListener("hashchange", openLocation);
+openLocation();
