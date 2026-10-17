@@ -103,7 +103,6 @@ class Engine:
         (self.root / "artifacts").mkdir(exist_ok=True)
         self.database = self.root / "engine.sqlite3"
         with self._connect() as connection:
-            migrate(connection)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS workspaces (
@@ -125,6 +124,7 @@ class Engine:
                 );
                 """
             )
+            migrate(connection)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.database, timeout=30)
@@ -155,8 +155,14 @@ class Engine:
         result: dict[str, Any] = json.loads(row["result"])
         return result
 
-    def create_workspace(self, key: str) -> dict[str, Any]:
-        digest = self._fingerprint({"action": "create_workspace"})
+    def create_workspace(self, key: str, name: str = "Untitled workspace") -> dict[str, Any]:
+        normalized_name = " ".join(name.split())
+        if not normalized_name or len(normalized_name) > 80:
+            raise EngineError("invalid_input", "Workspace name must contain 1 to 80 characters")
+        payload = {"action": "create_workspace"}
+        if normalized_name != "Untitled workspace":
+            payload["name"] = normalized_name
+        digest = self._fingerprint(payload)
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             previous = self._prior(connection, "installation", key, digest)
@@ -175,7 +181,10 @@ class Engine:
                 "result_revision": revision_id,
                 "status": "succeeded",
             }
-            connection.execute("INSERT INTO workspaces VALUES (?,?)", (workspace_id, revision_id))
+            connection.execute(
+                "INSERT INTO workspaces (id,main_revision,name) VALUES (?,?,?)",
+                (workspace_id, revision_id, normalized_name),
+            )
             connection.execute(
                 "INSERT INTO revisions VALUES (?,?,?,?)",
                 (revision_id, workspace_id, None, json.dumps(document)),
@@ -189,7 +198,7 @@ class Engine:
     def workspace(self, workspace_id: str) -> dict[str, Any]:
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT main_revision FROM workspaces WHERE id=?", (workspace_id,)
+                "SELECT main_revision,name FROM workspaces WHERE id=?", (workspace_id,)
             ).fetchone()
             if row is None:
                 raise EngineError("not_found", "Workspace does not exist")
@@ -205,9 +214,35 @@ class Engine:
             )
             return {
                 "workspace_id": workspace_id,
+                "name": row["name"],
                 "main_revision": row["main_revision"],
                 "pointers": pointers,
             }
+
+    def workspaces(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            return [
+                {
+                    "workspace_id": row["id"],
+                    "name": row["name"],
+                    "main_revision": row["main_revision"],
+                }
+                for row in connection.execute(
+                    "SELECT id,name,main_revision FROM workspaces ORDER BY rowid DESC"
+                )
+            ]
+
+    def rename_workspace(self, workspace_id: str, name: str) -> dict[str, Any]:
+        normalized_name = " ".join(name.split())
+        if not normalized_name or len(normalized_name) > 80:
+            raise EngineError("invalid_input", "Workspace name must contain 1 to 80 characters")
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE workspaces SET name=? WHERE id=?", (normalized_name, workspace_id)
+            )
+            if cursor.rowcount == 0:
+                raise EngineError("not_found", "Workspace does not exist")
+        return self.workspace(workspace_id)
 
     def revision(self, workspace_id: str, revision_id: str) -> dict[str, Any]:
         with self._connect() as connection:

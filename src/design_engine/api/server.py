@@ -15,7 +15,12 @@ from mcp.types import CallToolResult, TextContent
 from design_engine.adapters.job_store import JobStoreError
 from design_engine.analysis_contracts import AnalysisRequest
 from design_engine.application import Engine, EngineError
-from design_engine.contracts import CompareRevisionsRequest, CreateWorkspaceRequest, ExecuteRequest
+from design_engine.contracts import (
+    CompareRevisionsRequest,
+    CreateWorkspaceRequest,
+    ExecuteRequest,
+    RenameWorkspaceRequest,
+)
 from design_engine.delivery_contracts import DeliveryRequest
 from design_engine.inspection_contracts import InspectRequest
 from design_engine.jobs import AnalysisJobs
@@ -37,9 +42,11 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         return capabilities()
 
     @mcp.tool()
-    def engine_initialize_workspace(idempotency_key: str) -> dict[str, Any]:
+    def engine_initialize_workspace(
+        idempotency_key: str, name: str = "Untitled workspace"
+    ) -> dict[str, Any]:
         """Create an empty design workspace with a main revision."""
-        return engine.create_workspace(idempotency_key)
+        return engine.create_workspace(idempotency_key, name)
 
     @mcp.tool()
     def engine_execute(request: ExecuteRequest) -> dict[str, Any]:
@@ -351,6 +358,20 @@ def build_app(data_root: Path | None = None) -> FastAPI:
                 status_code=404, detail={"code": exc.code, "message": str(exc)}
             ) from exc
 
+    @app.get("/api/workspaces")
+    def list_workspaces() -> list[dict[str, Any]]:
+        return engine.workspaces()
+
+    @app.patch("/api/workspaces/{workspace_id}")
+    def rename_workspace(workspace_id: str, request: RenameWorkspaceRequest) -> dict[str, Any]:
+        try:
+            return engine.rename_workspace(workspace_id, request.name)
+        except EngineError as exc:
+            status = 404 if exc.code == "not_found" else 422
+            raise HTTPException(
+                status_code=status, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
+
     @app.get("/api/workspaces/{workspace_id}/revisions/{revision_id}")
     def get_revision(workspace_id: str, revision_id: str) -> dict[str, Any]:
         try:
@@ -374,7 +395,12 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     @app.post("/api/workspaces")
     def create_workspace(request: CreateWorkspaceRequest) -> dict[str, Any]:
-        return engine.create_workspace(request.idempotency_key)
+        try:
+            return engine.create_workspace(request.idempotency_key, request.name)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=422, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
 
     @app.post("/api/workspaces/{workspace_id}/compare")
     def compare_revisions(workspace_id: str, request: CompareRevisionsRequest) -> dict[str, Any]:

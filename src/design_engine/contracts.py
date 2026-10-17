@@ -311,3 +311,8 @@ class ExecuteRequest(StrictModel):
 
 class CreateWorkspaceRequest(StrictModel):
     idempotency_key: str = Field(min_length=1, max_length=200)
+    name: str = Field(default="Untitled workspace", min_length=1, max_length=80)
+
+
+class RenameWorkspaceRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
