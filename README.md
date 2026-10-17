@@ -2,6 +2,7 @@
 
 An MCP-controlled industrial engineering system for precision CAD, engineered meshes and fields, mechanical assemblies, physics, optimization and manufacturing delivery.
 
+- [Prompting manual (fully built engine)](docs/prompting-manual.md)
 - [Corrected master specification](docs/specifications/master-specification.md)
 - [Design document and revisions](docs/specifications/01-design-document.md)
 - [Operations and MCP contracts](docs/specifications/02-operation-contracts.md)
