@@ -70,12 +70,19 @@ def evaluate(definitions: dict[str, Any]) -> dict[str, dict[str, Any]]:
     # Distinct angle and length dimensions prevent scalar/angle substitution.
     registry = UnitRegistry(None)
     registry.define("mm = [length]")
+    registry.define("per_mm = 1 / mm")
     registry.define("deg = [angle]")
     quantities: dict[str, Any] = {}  # Pint's dynamically constructed quantity class stays local.
     resolved: dict[str, dict[str, Any]] = {}
     for name in order:
         definition = parsed[name]
-        unit = "" if definition.unit == "1" else definition.unit
+        unit = (
+            ""
+            if definition.unit == "1"
+            else "per_mm"
+            if definition.unit == "1/mm"
+            else definition.unit
+        )
         try:
             if definition.expression is None:
                 assert definition.value is not None

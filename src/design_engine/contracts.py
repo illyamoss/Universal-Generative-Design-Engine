@@ -204,7 +204,7 @@ class CadBooleanArguments(StrictModel):
 class ParameterDefinition(StrictModel):
     value: float | None = Field(default=None, ge=-1e9, le=1e9, allow_inf_nan=False)
     expression: str | None = Field(default=None, min_length=1, max_length=256)
-    unit: Literal["mm", "deg", "1"]
+    unit: Literal["mm", "deg", "1", "1/mm"]
 
     @model_validator(mode="after")
     def one_definition(self) -> Self:
@@ -279,6 +279,12 @@ class Operation(StrictModel):
         "geometry.cad_boolean",
         "geometry.sphere",
         "geometry.cylinder",
+        "geometry.mesh_boolean",
+        "geometry.field_sphere",
+        "geometry.field_from_mesh",
+        "geometry.field_boolean",
+        "geometry.field_to_mesh",
+        "geometry.field_lattice",
         "document.set_width",
         "document.set_parameter",
     ]

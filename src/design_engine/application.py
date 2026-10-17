@@ -12,7 +12,13 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from design_engine.adapters.manifold import BackendFailure, create_primitive
+from design_engine.adapters import openvdb as openvdb_adapter
+from design_engine.adapters.manifold import (
+    BackendFailure,
+    boolean_mesh,
+    create_primitive,
+    validate_mesh,
+)
 from design_engine.adapters.opencascade import BackendFailure as OccBackendFailure
 from design_engine.adapters.opencascade import (
     EmptyResult,
@@ -21,6 +27,7 @@ from design_engine.adapters.opencascade import (
     create_solid,
     stl_to_glb,
 )
+from design_engine.adapters.openvdb import BackendFailure as OpenVDBBackendFailure
 from design_engine.adapters.parameter_expressions import evaluate
 from design_engine.batches import BatchInputError, preflight, resolve_results
 from design_engine.comparison import compare_documents
@@ -46,6 +53,14 @@ from design_engine.contracts import (
     SetParameterArguments,
     SetWidthArguments,
     SphereArguments,
+)
+from design_engine.mesh_field_contracts import (
+    FieldBooleanArguments,
+    FieldFromMeshArguments,
+    FieldLatticeArguments,
+    FieldSphereArguments,
+    FieldToMeshArguments,
+    MeshBooleanArguments,
 )
 from design_engine.migrations import migrate
 from design_engine.parameter_bindings import resolve
@@ -238,6 +253,23 @@ class Engine:
         except ValueError as exc:
             raise EngineError("invalid_input", str(exc)) from exc
         operation = operation.model_copy(update={"arguments": resolved})
+        if operation.name in {
+            "geometry.mesh_boolean",
+            "geometry.field_sphere",
+            "geometry.field_from_mesh",
+            "geometry.field_boolean",
+            "geometry.field_to_mesh",
+            "geometry.field_lattice",
+        }:
+            return self._mesh_field_operation(
+                request,
+                digest,
+                document,
+                operation,
+                original_arguments,
+                dependencies,
+                created_object_id,
+            )
         if document.get("rebuild_base_revision") is not None:
             base = self.revision(request.workspace_id, document["rebuild_base_revision"])[
                 "document"
@@ -491,10 +523,12 @@ class Engine:
             raise EngineError("invalid_input", str(exc)) from exc
         with tempfile.TemporaryDirectory(prefix="ugde-") as temporary:
             preview = Path(temporary) / "preview.glb"
+            mesh = Path(temporary) / "authoritative.obj"
             artifact_payloads: list[tuple[str, str, bytes]] = []
             try:
                 if cad_primitive is None:
-                    measurements = create_primitive(primitive, parameters, preview)
+                    measurements = create_primitive(primitive, parameters, preview, mesh)
+                    artifact_payloads.append(("model/obj", ".obj", mesh.read_bytes()))
                 else:
                     step = Path(temporary) / "source.step"
                     stl = Path(temporary) / "preview-source.stl"
@@ -530,6 +564,11 @@ class Engine:
                 )
             native_artifact_id = published[0][0] if cad_primitive is not None else None
             artifact_id = published[-1][0]
+            mesh_artifact_id = (
+                published[0][0]
+                if cad_primitive is None and artifact_payloads[0][1] == ".obj"
+                else None
+            )
             revision_id = self._id("rev")
             new_document = json.loads(json.dumps(document))
             for name, value in parameter_values.items():
@@ -555,6 +594,8 @@ class Engine:
             }
             if native_artifact_id is not None:
                 updated_object["native_artifact_id"] = native_artifact_id
+            if mesh_artifact_id is not None:
+                updated_object["mesh_artifact_id"] = mesh_artifact_id
             if target is None:
                 new_document["objects"].append(updated_object)
             else:
@@ -590,9 +631,362 @@ class Engine:
                         **(
                             {"native_artifact_id": native_artifact_id} if native_artifact_id else {}
                         ),
+                        **({"mesh_artifact_id": mesh_artifact_id} if mesh_artifact_id else {}),
                         "measurements": measurements,
                     }
                 },
+            }
+            return self._commit(request, digest, new_document, published, result)
+
+    def _mesh_field_operation(
+        self,
+        request: ExecuteRequest,
+        digest: str,
+        document: dict[str, Any],
+        operation: Any,
+        original_arguments: dict[str, Any],
+        dependencies: set[str],
+        created_object_id: str | None,
+    ) -> dict[str, Any]:
+        """Execute native mesh/field operations and publish source plus preview atomically."""
+        objects: list[dict[str, Any]] = document["objects"]
+        name = operation.name
+        arguments = operation.arguments
+        if document.get("rebuild_base_revision") is not None:
+            base = self.revision(request.workspace_id, document["rebuild_base_revision"])[
+                "document"
+            ]
+            suffix = document["operations"][len(base["operations"]) :]
+            if (
+                sum(item["name"] != "document.set_parameter" for item in suffix)
+                >= MAX_PARAMETRIC_OPERATIONS
+            ):
+                raise EngineError(
+                    "resource_limit", "Parametric history supports at most 32 modeling operations"
+                )
+        target: dict[str, Any] | None = None
+        consumed_id: str | None = None
+        output_representation: str
+        primitive = name.removeprefix("geometry.")
+        recorded = dict(arguments)
+        measurements: dict[str, Any]
+        with tempfile.TemporaryDirectory(prefix="ugde-mesh-field-") as directory:
+            temporary = Path(directory)
+            mesh_path = temporary / "result.obj"
+            preview_path = temporary / "preview.glb"
+            vdb_path = temporary / "result.vdb"
+            try:
+                if name == "geometry.mesh_boolean":
+                    request_args = MeshBooleanArguments.model_validate(arguments)
+                    target = next(
+                        (item for item in objects if item["id"] == request_args.target_id), None
+                    )
+                    tool = next(
+                        (item for item in objects if item["id"] == request_args.tool_id), None
+                    )
+                    if target is None or tool is None:
+                        raise EngineError(
+                            "not_found", "Boolean operands must exist in the source revision"
+                        )
+                    if any(item["representation"] != "manifold_mesh" for item in (target, tool)):
+                        raise EngineError(
+                            "unsupported_operation", "Manifold booleans require two manifold meshes"
+                        )
+                    if not target.get("mesh_artifact_id") or not tool.get("mesh_artifact_id"):
+                        raise EngineError(
+                            "unsupported_operation",
+                            "Boolean operand lacks its authoritative mesh artifact",
+                        )
+                    measurements = boolean_mesh(
+                        self.artifact(request.workspace_id, target["mesh_artifact_id"]),
+                        self.artifact(request.workspace_id, tool["mesh_artifact_id"]),
+                        request_args.mode,
+                        preview_path,
+                        mesh_path,
+                    )
+                    object_id, consumed_id = request_args.target_id, request_args.tool_id
+                    output_representation = "manifold_mesh"
+                    recorded = {
+                        "target_id": request_args.target_id,
+                        "tool_id": request_args.tool_id,
+                        "mode": request_args.mode,
+                        "target_mesh_artifact_id": target["mesh_artifact_id"],
+                        "tool_mesh_artifact_id": tool["mesh_artifact_id"],
+                    }
+                elif name == "geometry.field_sphere":
+                    sphere_args = FieldSphereArguments.model_validate(arguments)
+                    parameters = {
+                        "radius_mm": sphere_args.radius,
+                        "center_mm": sphere_args.center,
+                        "voxel_size_mm": sphere_args.voxel_size,
+                        "half_width_voxels": sphere_args.half_width_voxels,
+                    }
+                    measurements = openvdb_adapter.run(
+                        "field_sphere", parameters, vdb_path=vdb_path, mesh_path=mesh_path
+                    )
+                    openvdb_adapter.mesh_to_preview(mesh_path, preview_path)
+                    output_representation = "openvdb_level_set"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = sphere_args.model_dump(mode="json", exclude={"backend"})
+                elif name == "geometry.field_lattice":
+                    lattice_args = FieldLatticeArguments.model_validate(arguments)
+                    clip_mesh = temporary / "clip-box.npz"
+                    openvdb_adapter.create_clip_box_arrays(lattice_args.size, clip_mesh)
+                    parameters = {
+                        "family": lattice_args.family,
+                        "size_mm": lattice_args.size,
+                        "cell_size_mm": lattice_args.cell_size,
+                        "voxel_size_mm": lattice_args.voxel_size,
+                        "surface_threshold": lattice_args.surface_threshold,
+                        "density_gradient": lattice_args.density_gradient,
+                        "orientation_deg": lattice_args.orientation_deg,
+                    }
+                    measurements = openvdb_adapter.run(
+                        "field_lattice",
+                        parameters,
+                        vdb_path=vdb_path,
+                        mesh_path=mesh_path,
+                        clip_mesh_arrays_path=clip_mesh,
+                    )
+                    openvdb_adapter.mesh_to_preview(mesh_path, preview_path)
+                    output_representation = "openvdb_level_set"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = lattice_args.model_dump(mode="json", exclude={"backend"})
+                elif name == "geometry.field_from_mesh":
+                    conversion_args = FieldFromMeshArguments.model_validate(arguments)
+                    source = next(
+                        (item for item in objects if item["id"] == conversion_args.object_id), None
+                    )
+                    if source is None:
+                        raise EngineError("not_found", "Mesh source object does not exist")
+                    if source["representation"] != "manifold_mesh" or not source.get(
+                        "mesh_artifact_id"
+                    ):
+                        raise EngineError(
+                            "unsupported_operation",
+                            "Mesh-to-field conversion requires an authoritative manifold mesh",
+                        )
+                    arrays_path = temporary / "source-mesh.npz"
+                    openvdb_adapter.mesh_arrays(
+                        self.artifact(request.workspace_id, source["mesh_artifact_id"]),
+                        arrays_path,
+                        conversion_args.voxel_size,
+                    )
+                    parameters = {
+                        "voxel_size_mm": conversion_args.voxel_size,
+                        "half_width_voxels": conversion_args.half_width_voxels,
+                    }
+                    measurements = openvdb_adapter.run(
+                        "field_from_mesh",
+                        parameters,
+                        vdb_path=vdb_path,
+                        mesh_path=mesh_path,
+                        mesh_arrays_path=arrays_path,
+                    )
+                    openvdb_adapter.mesh_to_preview(mesh_path, preview_path)
+                    output_representation = "openvdb_level_set"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = {
+                        **conversion_args.model_dump(mode="json", exclude={"backend"}),
+                        "source_mesh_artifact_id": source["mesh_artifact_id"],
+                    }
+                elif name == "geometry.field_boolean":
+                    boolean_args = FieldBooleanArguments.model_validate(arguments)
+                    target = next(
+                        (item for item in objects if item["id"] == boolean_args.target_id), None
+                    )
+                    tool = next(
+                        (item for item in objects if item["id"] == boolean_args.tool_id), None
+                    )
+                    if target is None or tool is None:
+                        raise EngineError(
+                            "not_found", "Field operands must exist in the source revision"
+                        )
+                    if any(
+                        item["representation"] != "openvdb_level_set" for item in (target, tool)
+                    ):
+                        raise EngineError(
+                            "unsupported_operation", "OpenVDB booleans require two level-set fields"
+                        )
+                    if (
+                        target["measurements"]["voxel_size_mm"]
+                        != tool["measurements"]["voxel_size_mm"]
+                    ):
+                        raise EngineError(
+                            "representation_mismatch",
+                            "OpenVDB operands require matching voxel sizes",
+                        )
+                    if boolean_args.mode == "smooth_union":
+                        sharpness = boolean_args.sharpness_per_mm
+                        if sharpness is None:
+                            raise EngineError(
+                                "invalid_input", "smooth_union requires sharpness_per_mm"
+                            )
+                        required_band = 3 / sharpness
+                        if (
+                            min(
+                                target["measurements"]["background_mm"],
+                                tool["measurements"]["background_mm"],
+                            )
+                            < required_band
+                        ):
+                            raise EngineError(
+                                "invalid_input",
+                                "Smooth-union operands need a narrow band of at least 3/k mm; increase half_width_voxels or sharpness_per_mm",
+                            )
+                    if not target.get("field_artifact_id") or not tool.get("field_artifact_id"):
+                        raise EngineError(
+                            "unsupported_operation",
+                            "Field operand lacks its authoritative VDB artifact",
+                        )
+                    voxel_size = target["measurements"]["voxel_size_mm"][0]
+                    parameters = {
+                        "mode": boolean_args.mode,
+                        "sharpness_per_mm": boolean_args.sharpness_per_mm,
+                        "voxel_size_mm": voxel_size,
+                    }
+                    measurements = openvdb_adapter.run(
+                        "field_boolean",
+                        parameters,
+                        vdb_path=vdb_path,
+                        mesh_path=mesh_path,
+                        target_vdb_path=self.artifact(
+                            request.workspace_id, target["field_artifact_id"]
+                        ),
+                        tool_vdb_path=self.artifact(
+                            request.workspace_id, tool["field_artifact_id"]
+                        ),
+                    )
+                    openvdb_adapter.mesh_to_preview(mesh_path, preview_path)
+                    object_id, consumed_id = boolean_args.target_id, boolean_args.tool_id
+                    output_representation = "openvdb_level_set"
+                    recorded = {
+                        **boolean_args.model_dump(mode="json", exclude={"backend"}),
+                        "target_field_artifact_id": target["field_artifact_id"],
+                        "tool_field_artifact_id": tool["field_artifact_id"],
+                    }
+                else:
+                    mesh_args = FieldToMeshArguments.model_validate(arguments)
+                    source = next(
+                        (item for item in objects if item["id"] == mesh_args.object_id), None
+                    )
+                    if source is None:
+                        raise EngineError("not_found", "Field source object does not exist")
+                    if source["representation"] != "openvdb_level_set" or not source.get(
+                        "field_artifact_id"
+                    ):
+                        raise EngineError(
+                            "unsupported_operation",
+                            "Field-to-mesh conversion requires an authoritative OpenVDB level set",
+                        )
+                    extracted = temporary / "extracted.obj"
+                    measurements = openvdb_adapter.run(
+                        "field_to_mesh",
+                        {"adaptivity": mesh_args.adaptivity},
+                        vdb_path=vdb_path,
+                        mesh_path=extracted,
+                        source_vdb_path=self.artifact(
+                            request.workspace_id, source["field_artifact_id"]
+                        ),
+                    )
+                    measurements = validate_mesh(extracted, preview_path, mesh_path)
+                    output_representation = "manifold_mesh"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = {
+                        **mesh_args.model_dump(mode="json", exclude={"backend"}),
+                        "source_field_artifact_id": source["field_artifact_id"],
+                        "voxel_size_mm": source["measurements"]["voxel_size_mm"],
+                    }
+            except ValidationError as exc:
+                raise EngineError("invalid_input", str(exc), operation.id) from exc
+            except (BackendFailure, OpenVDBBackendFailure, OSError, ValueError) as exc:
+                raise EngineError("backend_failure", str(exc), operation.id) from exc
+
+            if target is None and len(objects) >= MAX_WORKSPACE_OBJECTS:
+                raise EngineError("resource_limit", "Workspace object limit is 64")
+            if output_representation == "openvdb_level_set":
+                payloads = [
+                    ("application/x-openvdb", ".vdb", vdb_path.read_bytes()),
+                    ("model/gltf-binary", ".glb", preview_path.read_bytes()),
+                ]
+            else:
+                payloads = [
+                    ("model/obj", ".obj", mesh_path.read_bytes()),
+                    ("model/gltf-binary", ".glb", preview_path.read_bytes()),
+                ]
+            published: list[tuple[str, str, str, int]] = []
+            ids_by_extension: dict[str, str] = {}
+            for media_type, extension, data in payloads:
+                content_hash = hashlib.sha256(data).hexdigest()
+                artifact_id = self._id("art")
+                artifact_path = self.root / "artifacts" / f"{content_hash}{extension}"
+                if not artifact_path.exists():
+                    temporary_artifact = self.root / "artifacts" / f".{uuid.uuid4().hex}.tmp"
+                    temporary_artifact.write_bytes(data)
+                    os.replace(temporary_artifact, artifact_path)
+                ids_by_extension[extension] = artifact_id
+                published.append(
+                    (artifact_id, media_type, f"artifacts/{content_hash}{extension}", len(data))
+                )
+
+            new_document = json.loads(json.dumps(document))
+            bounds = measurements["bounds_mm"]
+            size_mm = [bounds[1][axis] - bounds[0][axis] for axis in range(3)]
+            updated = {
+                **(target or {}),
+                "id": object_id,
+                "label": target["label"] if target else primitive.replace("_", " ").title(),
+                "primitive": primitive,
+                "representation": output_representation,
+                "size_mm": size_mm,
+                "preview_artifact_id": ids_by_extension[".glb"],
+                "measurements": measurements,
+            }
+            if output_representation == "openvdb_level_set":
+                updated["field_artifact_id"] = ids_by_extension[".vdb"]
+                updated.pop("mesh_artifact_id", None)
+            else:
+                updated["mesh_artifact_id"] = ids_by_extension[".obj"]
+                updated.pop("field_artifact_id", None)
+            if target is None:
+                new_document["objects"].append(updated)
+            else:
+                new_document["objects"] = [
+                    updated if item["id"] == object_id else item
+                    for item in new_document["objects"]
+                    if item["id"] != consumed_id
+                ]
+            new_document["operations"].append(
+                {
+                    "id": operation.id,
+                    "name": name,
+                    "version": 1,
+                    "object_id": object_id,
+                    "parameters": recorded,
+                    "arguments": original_arguments,
+                    "parameter_dependencies": sorted(dependencies),
+                }
+            )
+            if dependencies and "rebuild_base_revision" not in new_document:
+                new_document["rebuild_base_revision"] = request.source_revision
+            output: dict[str, Any] = {
+                "object_id": object_id,
+                **({"removed_object_ids": [consumed_id]} if consumed_id else {}),
+                "artifact_id": ids_by_extension[".glb"],
+                "measurements": measurements,
+            }
+            output[
+                "field_artifact_id"
+                if output_representation == "openvdb_level_set"
+                else "mesh_artifact_id"
+            ] = ids_by_extension[".vdb" if output_representation == "openvdb_level_set" else ".obj"]
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "result_revision": self._id("rev"),
+                "outputs": {operation.id: output},
             }
             return self._commit(request, digest, new_document, published, result)
 

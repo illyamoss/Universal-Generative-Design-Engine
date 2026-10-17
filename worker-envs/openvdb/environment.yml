@@ -1,0 +1,7 @@
+name: ugde-openvdb
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.14
+  - openvdb=13.1.0

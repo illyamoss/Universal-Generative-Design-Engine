@@ -44,6 +44,14 @@ from design_engine.contracts import (
     SetWidthArguments,
     SphereArguments,
 )
+from design_engine.mesh_field_contracts import (
+    FieldBooleanArguments,
+    FieldFromMeshArguments,
+    FieldLatticeArguments,
+    FieldSphereArguments,
+    FieldToMeshArguments,
+    MeshBooleanArguments,
+)
 from design_engine.parameter_bindings import input_schema
 
 
@@ -196,5 +204,43 @@ OPERATIONS = {
     ),
     ("geometry.sphere", 1): OperationDefinition("geometry.sphere", 1, SphereArguments),
     ("geometry.cylinder", 1): OperationDefinition("geometry.cylinder", 1, CylinderArguments),
+    ("geometry.mesh_boolean", 1): OperationDefinition(
+        "geometry.mesh_boolean", 1, MeshBooleanArguments, backend="manifold3d"
+    ),
+    ("geometry.field_sphere", 1): OperationDefinition(
+        "geometry.field_sphere",
+        1,
+        FieldSphereArguments,
+        backend="openvdb",
+        representation="openvdb_level_set",
+    ),
+    ("geometry.field_from_mesh", 1): OperationDefinition(
+        "geometry.field_from_mesh",
+        1,
+        FieldFromMeshArguments,
+        backend="openvdb",
+        representation="openvdb_level_set",
+    ),
+    ("geometry.field_boolean", 1): OperationDefinition(
+        "geometry.field_boolean",
+        1,
+        FieldBooleanArguments,
+        backend="openvdb",
+        representation="openvdb_level_set",
+    ),
+    ("geometry.field_to_mesh", 1): OperationDefinition(
+        "geometry.field_to_mesh",
+        1,
+        FieldToMeshArguments,
+        backend="openvdb",
+        representation="manifold_mesh",
+    ),
+    ("geometry.field_lattice", 1): OperationDefinition(
+        "geometry.field_lattice",
+        1,
+        FieldLatticeArguments,
+        backend="openvdb",
+        representation="openvdb_level_set",
+    ),
     ("document.set_width", 1): OperationDefinition("document.set_width", 1, SetWidthArguments),
 }

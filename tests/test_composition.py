@@ -149,7 +149,9 @@ def test_object_budget_rejects_creation_without_publishing(tmp_path: Path) -> No
     assert failure.value.code == "invalid_input"
     assert "64" in str(failure.value)
     assert engine.workspace(workspace_id)["main_revision"] == first["result_revision"]
-    assert len(list((tmp_path / "artifacts").iterdir())) == 1
+    artifacts = list((tmp_path / "artifacts").iterdir())
+    assert len(artifacts) == 2
+    assert {path.suffix for path in artifacts} == {".glb", ".obj"}
 
 
 def test_legacy_snapshot_can_add_a_sibling_and_edit_its_first_object(tmp_path: Path) -> None:

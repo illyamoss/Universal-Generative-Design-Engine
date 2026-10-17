@@ -19,8 +19,8 @@ jobs:
           .venv/bin/python -m pip install --no-deps -e .
       - name: Format and lint
         run: |
-          .venv/bin/ruff format --check src tests worker-envs/opencascade
-          .venv/bin/ruff check src tests worker-envs/opencascade
+          .venv/bin/ruff format --check src tests worker-envs/opencascade worker-envs/openvdb
+          .venv/bin/ruff check src tests worker-envs/opencascade worker-envs/openvdb
       - name: Types
         run: .venv/bin/mypy src
       - name: Real Manifold integration
@@ -62,6 +62,29 @@ jobs:
         env:
           UGDE_REQUIRE_OCC: '1'
         run: npm run test:browser --prefix viewer
+
+  openvdb:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+      - name: Install locked OpenVDB worker
+        run: conda create --yes --prefix .data/native-workers/openvdb --file worker-envs/openvdb/conda-osx-arm64.lock
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install application environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.lock
+          .venv/bin/python -m pip install --no-deps -e .
+      - name: Required real OpenVDB and Manifold field integration
+        env:
+          UGDE_OPENVDB_PYTHON: .data/native-workers/openvdb/bin/python
+          UGDE_REQUIRE_OPENVDB: '1'
+        run: .venv/bin/pytest -q tests/test_mesh_fields.py
 
   viewer:
     runs-on: ubuntu-latest

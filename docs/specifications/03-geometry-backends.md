@@ -1,6 +1,6 @@
 # 03 — Geometry and CAD backend contract
 
-Status: implementation contract v1; Manifold box/sphere/cylinder and OpenCASCADE box/sphere/cylinder, closed-profile extrusion/revolution, ruled/smooth polygon-profile lofts, CAD translation/rotation, and CAD booleans are verified. The qualified subsets are defined in [12](12-cad-profile-extrusion.md), [13](13-multiple-objects-and-placement.md), [14](14-cad-booleans.md), [15](15-cad-rotation.md), [19](19-cad-profile-revolution.md), [20](20-cad-profile-lofts.md), and [21](21-advanced-cad.md). Advanced solid-feature families (sweeps, dress-up, shells/offsets, arrays, mirrors, plane split/trim, closed-solid sewing and cone/torus primitives) are implemented with the explicit variants and geometric selection rules in 21. Mesh/field booleans and OpenVDB operations are not implemented. Depends on [design document](01-design-document.md) and [operation contracts](02-operation-contracts.md). Covers primitives, profiles, curves, fields, mesh solids, precision CAD, conversions, and native geometry validation.
+Status: implementation contract v1; includes verified Manifold mesh booleans, OpenVDB sphere fields, field booleans and smooth blends, mesh↔field conversion, and clipped Gyroid/Schwarz P/D lattices. The qualified subsets are defined in [12](12-cad-profile-extrusion.md), [13](13-multiple-objects-and-placement.md), [14](14-cad-booleans.md), [15](15-cad-rotation.md), [19](19-cad-profile-revolution.md), [20](20-cad-profile-lofts.md), [21](21-advanced-cad.md), and [22](22-mesh-field-modeling.md). Advanced solid-feature families (sweeps, dress-up, shells/offsets, arrays, mirrors, plane split/trim, closed-solid sewing and cone/torus primitives) are implemented with the explicit variants and geometric selection rules in 21. Depends on [design document](01-design-document.md) and [operation contracts](02-operation-contracts.md). Covers primitives, profiles, curves, fields, mesh solids, precision CAD, conversions, and native geometry validation.
 
 ## Responsibilities and boundary
 
@@ -13,6 +13,10 @@ Adapters translate registered operation inputs to native library calls and retur
 | Sparse implicit solids, level-set booleans and field blends | OpenVDB | Native grid, grid transform/background/narrow-band metadata |
 | Closed triangle mesh solids and mesh booleans | Manifold | Native mesh plus manifold/closure checks for requested use |
 | Artistic mesh/surface editing | Blender; see spec 04 | Blender asset reference, with explicit import/export conversions |
+
+## Mesh and field operation scope
+
+The registered operations, mesh resolution semantics, field sign convention, clipping and resource ceilings are specified in [22](22-mesh-field-modeling.md). Manifold mesh objects retain a millimeter OBJ source artifact; their meter-based GLB is a preview. OpenVDB level sets retain the VDB grid as source and use a derived GLB preview. Mesh and field conversions create a new representation and preserve the source object. Mesh booleans accept only closed Manifold-compatible meshes. Field booleans require equal voxel sizes and world-space grid origins. The current Python binding does not expose OpenVDB's level-set reinitialization filters; CSG and smooth-blend results are marked approximate and are not promised to be exact signed-distance fields.
 
 ## Common operation behavior
 

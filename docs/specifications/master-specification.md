@@ -20,7 +20,7 @@ Retain the complete original scope: precise and organic geometry, primitives, sw
 
 | Responsibility | Library/service |
 | --- | --- |
-| Sparse fields and level-set operations | OpenVDB; thin C++ bindings where Python coverage is insufficient |
+| Sparse fields and level-set operations | OpenVDB; thin C++ bindings where Python coverage is insufficient; see [mesh/field contract](22-mesh-field-modeling.md) |
 | Mesh solids and booleans | Manifold C++, maintained Python binding `manifold3d` |
 | Precision CAD, curves/surfaces, import/export | OpenCASCADE through `pythonocc-core` |
 | Structural and thermal physics | CalculiX |

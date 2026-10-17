@@ -19,8 +19,21 @@ def resolve(value: Any, parameters: dict[str, Any], unit: str = "1") -> tuple[An
         dependencies: set[str] = set()
         for key, item in value.items():
             field_unit = (
-                "1"
-                if key in {"count", "expected_count", "axis", "normal", "profile_x"}
+                "1/mm"
+                if key == "sharpness_per_mm"
+                else "deg"
+                if key == "orientation_deg"
+                else "1"
+                if key
+                in {
+                    "count",
+                    "expected_count",
+                    "axis",
+                    "normal",
+                    "profile_x",
+                    "surface_threshold",
+                    "density_gradient",
+                }
                 else local_unit
             )
             result[key], names = resolve(item, parameters, field_unit)
