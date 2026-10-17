@@ -2,6 +2,8 @@
 
 This is a future-state user guide: it assumes the [master specification](specifications/master-specification.md) has been fully implemented and qualified. It describes how to direct the engine, not which capabilities are available in the current build. The product is for industrial engineering. The full-screen viewer is a live preview; measurements, sections, simulations and acceptance evidence come from inspection and analysis artifacts.
 
+For a reusable agent instruction set, see the [engineering design agent system prompt](engineer-system-prompt.md). It assumes a fully implemented engine but requires the model to verify the live capability registry before each design workflow.
+
 ## The core idea
 
 Prompt for a **design decision with evidence**, not merely a shape. A useful prompt says what the object must do, what it must connect to, what cannot change, what may vary, how success will be measured, and what files are needed. The engine can choose modeling operations and compatible representations after checking its capability registry. It must never invent dimensions, material properties, loads, manufacturing rules or solver support to make a result look complete.
