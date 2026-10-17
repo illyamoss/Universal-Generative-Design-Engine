@@ -265,6 +265,7 @@ function animate() {
 animate();
 
 async function openWorkspace(workspaceId: string) {
+  const preserveCamera = model !== null && activeWorkspaceId === workspaceId;
   activeWorkspaceId = workspaceId;
   const current = ++generation;
   pending?.abort();
@@ -338,7 +339,13 @@ async function openWorkspace(workspaceId: string) {
       camera.updateProjectionMatrix();
       controls.update();
     };
-    frameDesign();
+    if (preserveCamera) {
+      camera.near = radius / 1000;
+      camera.far = radius * 1000;
+      camera.updateProjectionMatrix();
+    } else {
+      frameDesign();
+    }
     activeRevision = revisionId;
     displayed = `Revision ${revisionId} · ${objects.length} ${objects.length === 1 ? "object" : "objects"}`;
     status.textContent = displayed;
