@@ -64,10 +64,38 @@ test("shows only a full-screen preview and status on a narrow viewport", async (
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, design.workspaceId);
   await expect(page.locator("#status")).toContainText(design.revisionId);
-  await expect(page.locator("button, input, select, #inspection")).toHaveCount(0);
+  await expect(page.locator("input, select, #inspection")).toHaveCount(0);
+  await expect(page.getByRole("button")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Switch to dark theme" })).toBeVisible();
   const canvas = await page.locator("#canvas").boundingBox();
   expect(canvas?.width).toBe(390);
   expect(canvas?.height).toBe(844);
+});
+
+test("persists light and dark themes and supports middle-mouse navigation", async ({
+  page,
+  request,
+}) => {
+  const design = await createScene(request, 1);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await open(page, design.workspaceId);
+  await expect(page.locator("#status")).toContainText(design.revisionId);
+  await page.getByRole("button", { name: "Switch to dark theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Switch to light theme" })).toBeVisible();
+  await page.getByRole("button", { name: "Switch to light theme" }).click();
+  const before = await page.locator("canvas").screenshot();
+  await page.mouse.move(320, 240);
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.move(420, 290, { steps: 10 });
+  await page.mouse.up({ button: "middle" });
+  await expect
+    .poll(async () => Buffer.compare(before, await page.locator("canvas").screenshot()))
+    .not.toBe(0);
+  await expect(page.locator("#render-state")).toHaveText("Studio preview");
+  expect(errors).toEqual([]);
 });
 
 test("loads every real object preview before announcing a revision", async ({ page, request }) => {

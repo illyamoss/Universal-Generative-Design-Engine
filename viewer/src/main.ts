@@ -2,13 +2,18 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { disposeObject, loadPreviews, revisionPreviews, workspaceRevision } from "./scene";
+import { applyDefaultFinish, Studio, type Theme } from "./studio";
 import "./style.css";
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("Viewer root is missing");
-app.innerHTML = `<canvas id="canvas" aria-label="Interactive design preview"></canvas><div id="status" role="status">Open a workspace URL to preview its design.</div><div id="hint" aria-hidden="true">Drag to orbit · Scroll to zoom · Right-drag to pan</div>`;
+app.innerHTML = `<canvas id="canvas" aria-label="Interactive design preview"></canvas>
+  <header><div class="identity"><span class="eyebrow">DESIGN STUDIO</span><div id="status" role="status">Open a workspace URL to preview its design.</div></div>
+  <button id="theme" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"></button></header>
+  <footer><div id="render-state" aria-live="off">Studio preview</div><div id="hint">Drag to orbit <span>·</span> Scroll to zoom <span>·</span> Right-drag to pan</div></footer>`;
 const status = document.querySelector<HTMLElement>("#status")!;
 const canvas = document.querySelector<HTMLCanvasElement>("#canvas")!;
+const themeButton = document.querySelector<HTMLButtonElement>("#theme")!;
 
 const renderer = new THREE.WebGLRenderer({
   canvas,
@@ -17,34 +22,67 @@ const renderer = new THREE.WebGLRenderer({
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.35;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x777b80);
-scene.fog = new THREE.Fog(0x777b80, 1, 100);
-const camera = new THREE.PerspectiveCamera(42, 1, 0.001, 1000);
-camera.position.set(0.05, 0.05, 0.05);
+const camera = new THREE.PerspectiveCamera(38, 1, 0.001, 1000);
+camera.position.set(0.05, -0.05, 0.05);
 camera.up.set(0, 0, 1);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x535960, 2.1));
-const light = new THREE.DirectionalLight(0xfff7ea, 3.2);
-light.position.set(3, -4, 8);
-light.castShadow = true;
-light.shadow.mapSize.set(2048, 2048);
-light.shadow.bias = -0.0001;
-light.shadow.normalBias = 0.02;
-light.shadow.radius = 3;
-scene.add(light);
-const rimLight = new THREE.DirectionalLight(0xcbd9e7, 1.1);
-rimLight.position.set(-5, 3, 4);
-scene.add(rimLight);
+const studio = new Studio(
+  renderer,
+  scene,
+  camera,
+  document.querySelector<HTMLElement>("#render-state")!,
+);
+let theme: Theme = "light";
+try {
+  if (localStorage.getItem("ugde-theme") === "dark") theme = "dark";
+} catch (error) {
+  console.warn("Theme preference could not be read.", error);
+}
+function applyTheme(): void {
+  document.documentElement.dataset.theme = theme;
+  studio.setTheme(theme);
+  const label = `Switch to ${theme === "light" ? "dark" : "light"} theme`;
+  themeButton.setAttribute("aria-label", label);
+  themeButton.title = label;
+  themeButton.innerHTML =
+    theme === "light"
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 13.2A8.5 8.5 0 0 1 10.8 3.5a8.5 8.5 0 1 0 9.7 9.7Z"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>';
+}
+applyTheme();
+themeButton.addEventListener("click", () => {
+  theme = theme === "light" ? "dark" : "light";
+  applyTheme();
+  try {
+    localStorage.setItem("ugde-theme", theme);
+  } catch (error) {
+    console.warn("Theme preference could not be saved.", error);
+  }
+});
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
-controls.dampingFactor = 0.08;
+controls.dampingFactor = 0.1;
+controls.rotateSpeed = 0.65;
+controls.panSpeed = 0.8;
+controls.zoomSpeed = 0.8;
+controls.zoomToCursor = true;
+controls.screenSpacePanning = true;
+controls.mouseButtons.MIDDLE = THREE.MOUSE.ROTATE;
+// OrbitControls maps Shift+rotate to pan, matching Blender's middle-mouse gesture.
+canvas.tabIndex = 0;
+const hint = document.querySelector<HTMLElement>("#hint")!;
+hint.textContent = "Drag / MMB orbit · Shift+MMB pan · Scroll zoom · F frame";
+let frameDesign: (() => void) | undefined;
+canvas.addEventListener("keydown", (event) => {
+  if (event.code === "KeyF") {
+    event.preventDefault();
+    frameDesign?.();
+  }
+});
+canvas.addEventListener("pointerdown", () => canvas.focus());
+controls.addEventListener("change", () => studio.cameraChanged());
 const loader = new GLTFLoader();
 let model: THREE.Object3D | null = null;
-let ground: THREE.Group | null = null;
 let generation = 0;
 let pending: AbortController | undefined;
 let displayed = "";
@@ -56,61 +94,16 @@ function resize() {
   renderer.setSize(width, height, false);
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
+  studio.cameraChanged();
 }
 window.addEventListener("resize", resize);
 resize();
 function animate() {
   frame = requestAnimationFrame(animate);
   controls.update();
-  renderer.render(scene, camera);
+  studio.render();
 }
 animate();
-
-function setGround(bounds: THREE.Box3, radius: number): void {
-  if (ground) {
-    ground.removeFromParent();
-    disposeObject(ground);
-  }
-  const center = bounds.getCenter(new THREE.Vector3());
-  const size = Math.max(radius * 8, 0.08);
-  const elevation = bounds.min.z - Math.max(radius * 0.015, 0.0001);
-  const next = new THREE.Group();
-  next.name = "Ground grid";
-  const shadowMaterial = new THREE.ShadowMaterial({ color: 0x25292d, opacity: 0.18 });
-  shadowMaterial.depthWrite = false;
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(size, size), shadowMaterial);
-  floor.receiveShadow = true;
-  floor.position.set(center.x, center.y, elevation);
-  next.add(floor);
-  const grid = new THREE.GridHelper(size, 40, 0x565b60, 0x676c71);
-  grid.rotation.x = Math.PI / 2;
-  grid.position.set(center.x, center.y, elevation + radius * 0.003);
-  for (const material of Array.isArray(grid.material) ? grid.material : [grid.material]) {
-    material.transparent = true;
-    material.opacity = 0.33;
-    material.depthWrite = false;
-  }
-  next.add(grid);
-  ground = next;
-  scene.add(next);
-  const shadowExtent = radius * 2.5;
-  light.target.position.copy(center);
-  scene.add(light.target);
-  light.position.copy(center).add(new THREE.Vector3(radius * 2, -radius * 3, radius * 5));
-  light.shadow.camera.left = -shadowExtent;
-  light.shadow.camera.right = shadowExtent;
-  light.shadow.camera.top = shadowExtent;
-  light.shadow.camera.bottom = -shadowExtent;
-  light.shadow.camera.near = Math.max(radius * 0.01, 0.001);
-  light.shadow.camera.far = radius * 12;
-  light.shadow.normalBias = radius * 0.002;
-  light.shadow.camera.updateProjectionMatrix();
-  light.shadow.needsUpdate = true;
-  if (scene.fog instanceof THREE.Fog) {
-    scene.fog.near = radius * 5;
-    scene.fog.far = radius * 14;
-  }
-}
 
 async function openWorkspace(workspaceId: string) {
   const current = ++generation;
@@ -138,6 +131,9 @@ async function openWorkspace(workspaceId: string) {
       const response = await fetch(path, { signal });
       if (!response.ok) throw new Error("An object preview could not be loaded");
       const gltf = await loader.parseAsync(await response.arrayBuffer(), "");
+      const metadata: unknown = gltf.parser.json;
+      if (typeof metadata === "object" && metadata !== null && !("materials" in metadata))
+        applyDefaultFinish(gltf.scene);
       return gltf.scene;
     });
     if (current !== generation) {
@@ -160,18 +156,21 @@ async function openWorkspace(workspaceId: string) {
     scene.add(model);
     const center = bounds.getCenter(new THREE.Vector3());
     const radius = Math.max(bounds.getSize(new THREE.Vector3()).length(), 0.01);
-    setGround(bounds, radius);
-    controls.target.copy(center);
-    const verticalHalfAngle = THREE.MathUtils.degToRad(camera.fov / 2);
-    const horizontalHalfAngle = Math.atan(Math.tan(verticalHalfAngle) * camera.aspect);
-    const distance = (radius * 0.65) / Math.sin(Math.min(verticalHalfAngle, horizontalHalfAngle));
-    camera.position.copy(
-      center.clone().add(new THREE.Vector3(1, -1, 0.8).normalize().multiplyScalar(distance)),
-    );
-    camera.near = radius / 1000;
-    camera.far = radius * 1000;
-    camera.updateProjectionMatrix();
-    controls.update();
+    studio.stage(bounds, radius);
+    frameDesign = () => {
+      controls.target.copy(center);
+      const verticalHalfAngle = THREE.MathUtils.degToRad(camera.fov / 2);
+      const horizontalHalfAngle = Math.atan(Math.tan(verticalHalfAngle) * camera.aspect);
+      const distance = (radius * 0.65) / Math.sin(Math.min(verticalHalfAngle, horizontalHalfAngle));
+      camera.position.copy(
+        center.clone().add(new THREE.Vector3(1, -1, 0.8).normalize().multiplyScalar(distance)),
+      );
+      camera.near = radius / 1000;
+      camera.far = radius * 1000;
+      camera.updateProjectionMatrix();
+      controls.update();
+    };
+    frameDesign();
     displayed = `Revision ${revisionId} · ${objects.length} ${objects.length === 1 ? "object" : "objects"}`;
     status.textContent = displayed;
   } catch (error) {
@@ -184,7 +183,7 @@ window.addEventListener("pagehide", (event) => {
   pending?.abort();
   cancelAnimationFrame(frame);
   if (model) disposeObject(model);
-  if (ground) disposeObject(ground);
+  studio.dispose();
   controls.dispose();
   renderer.dispose();
   window.removeEventListener("resize", resize);
