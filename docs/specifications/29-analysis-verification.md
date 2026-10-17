@@ -25,6 +25,38 @@ Each analysis accepts optional `verification`:
 }
 ```
 
+Transient SU2 adds an explicit time-step sequence and an optional reduction over physical time:
+
+```json
+{
+  "time_step_refinement_factors": [1, 2, 4],
+  "quantities": [{
+    "name": "peak_pressure",
+    "field": "Pressure",
+    "unit": "Pa",
+    "reduction": "maximum",
+    "time_reduction": "maximum",
+    "relative_tolerance": 0.02
+  }]
+}
+```
+
+Factors start at 1 and strictly increase. Each run divides the requested physical time step by
+its factor and multiplies the number of steps by that factor, preserving the same simulated
+duration. `time_reduction` is `final` (default), `minimum` or `maximum`; the spatial reduction
+still applies within each saved step. Report the selected physical step and time. Every temporal
+level is archived under `temporal/level_NNN/`. The sequence is only valid for transient fluid
+analysis. With both studies requested, mesh refinement runs at the original step size, then
+time-step refinement runs on the finest requested mesh.
+
+Temporal adequacy uses the same absolute/relative observable comparison and requires two final
+successive passing comparisons. It also requires increasing factors, unchanged mesh/source/runtime,
+identical physical duration, converged inner residuals and passing conservation at every level.
+This is stability evidence for the declared time observables; it is not an extrapolated error
+bound. Spatial and temporal adequacy remain separate. A transient solution passes overall only
+when both are established. Either missing study leaves overall transient adequacy
+`not_evaluated`; a failed study or solver/conservation check makes it fail.
+
 The optional mesh sequence has at least three strictly decreasing positive sizes; the first equals the operation's `size_mm`. Omitting it runs one mesh with quantity/limit checks. Quantities have unique names and select an available nodal field, zero-based component or `"magnitude"`, global minimum/maximum, and that field's exact reported unit. NumPy performs component/magnitude reductions. Magnitude is an absolute scalar value or Euclidean three-vector norm; tensor-component norms are rejected and must not masquerade as von Mises or another stress invariant. Unsupported fields, units and components fail explicitly. Quantity bounds and absolute differences use the declared field unit; relative differences are dimensionless. There is no conversion of requested tolerances or change of solver method.
 
 All levels analyze the same authoritative STEP bytes, revision, materials, loads, boundaries and solver settings. Only mesh size changes. Each level gets an isolated native run with the existing timeout/memory/element limits. Retain every request, native mesh/deck, solver history/log, fields, runtime inventory, exact executed worker script and source checksum under `refinement/level_NNN/` in the ordinary checksummed delivery package. Selected top-level mesh, input and field artifacts are from the finest requested level. Original study arguments remain intact. Source/worker/library/OS runtime identity must match across levels.
@@ -40,7 +72,7 @@ Keep process success, solver completion, residual convergence, mesh quality, mes
 - SU2 retains every active pressure, velocity and selected turbulence equation residual. Steady convergence requires all active residuals at or below `residual_target_log10` (default −8). Transient completion retains its existing `time_domain_completed` state and separately reports the final inner residuals for **every** physical step; completion alone cannot imply converged inner steps.
 - SU2's native `MARKER_ANALYZE` integrations supply signed per-port mass flows in kg/s. SU2's convention is positive inward. Check global mass balance and intended net port directions; transient evidence includes a balance for each physical step. These marker integrals measure the exported physical flow, so residual convergence can coexist with a failed conservation check. The current check is global across volumes, not a separate balance certificate for each disconnected component.
 - Balance scale is half the Euclidean norm of the componentwise sums of absolute contributions. Require absolute imbalance <= the unit-specific absolute tolerance + relative tolerance × scale. Default relative tolerance is 1%; absolute defaults are 1e-10 N/N·m/W and 1e-12 kg/s. Inputs key absolute tolerances by unit; reports include net, scale, convention and thresholds. Zero throughput is not accepted as valid inlet/outlet flow.
-- `solution_adequacy` passes only for the declared spatial quantities when convergence, conservation and mesh adequacy pass. Any failed numerical check makes it fail. Missing mesh evidence remains `not_evaluated`. Transient spatial studies can establish spatial stability, but overall transient adequacy remains `not_evaluated` without separate temporal evidence; failed inner convergence or balance still fails it. Turbulence wall resolution, modeling assumptions, constitutive validity, local singularities and operating-condition suitability are outside this numerical pass.
+- `solution_adequacy` passes only when convergence, conservation and mesh adequacy pass for the declared spatial quantities. Transient solutions also require the requested temporal study. Any failed numerical check makes it fail; missing spatial or temporal evidence remains `not_evaluated`. Turbulence wall resolution, modeling assumptions, constitutive validity, local singularities and operating-condition suitability are outside this numerical pass.
 - Optional minimum/maximum quantity limits produce separate `requirement_checks` and `requirement_satisfaction`, scoped to **only** those supplied limits. No supplied limits means `not_evaluated`. A limit pass is not design approval and does not override inadequate numerical evidence.
 
 SU2 FDS accepts explicit `spatial_order: 1|2`, default 2. First order disables MUSCL; second order enables it with the requested existing slope limiter. No automatic fallback changes accuracy. The angled branch fixture improves all-equation residual convergence from the former second-order/1,000-iteration run to a converged explicitly requested first-order/2,500-iteration run at unchanged −8 target. Its intentionally coarse mesh **still fails mass balance** and must report failed solution adequacy. This fixture qualifies honest convergence improvement and rejection of inadequate flow, not an engineering-approved branching design. Independent VTK port-surface integration checks native SU2 flux units/signs.
@@ -54,8 +86,9 @@ Required acceptance:
 1. Real three-mesh axial/thermal runs meet 200 MPa / 400 K analytical expectations, pass balance and stability, retain all levels and select finest results. HTTP and idempotent replay preserve revision identity and package checksums.
 2. Real four-mesh bending agrees with the beam reference within 5%, has two final successive changes within 2%, and passes force/moment balance.
 3. Real fluid refinement retains all SU2 inputs/histories and rejects quantities that change beyond the requested tolerance. The angled branch tests both the original nonconverged case and explicitly converged first-order case, independently checks port integration and rejects failed mass balance.
-4. Stable values cannot hide nonconvergence, imbalance, repeated element counts, changed runtime/source identity, insufficient levels or nonfinite arithmetic. Single-mesh/transient completion never creates a false adequacy pass.
-5. A real later-level mesh-budget failure publishes diagnostics without partial solution artifacts; cancellation/failure orchestration and attempt-lease renewal preserve recovery semantics.
+4. A real transient study preserves physical duration, fixes mesh identity, reports peak-time evidence and rejects unstable quantities, changed runtime/source, nonconverged inner steps or failed balance. The current native duct fixture is expected to fail temporal stability and mass balance; this qualifies rejection, not a passing transient design. Spatial and temporal orchestration can be combined without mixing their comparison basis.
+5. Stable values cannot hide nonconvergence, imbalance, repeated element counts, changed runtime/source identity, insufficient levels or nonfinite arithmetic. Single-mesh/transient completion never creates a false adequacy pass.
+6. A real later-level mesh-budget failure publishes diagnostics without partial solution artifacts; cancellation/failure orchestration and attempt-lease renewal preserve recovery semantics.
 
 Native tests run in the existing required Linux analysis CI job; local native results do not imply the remote job passed. Full production-design validation still requires appropriately chosen observables, boundary/material/model evidence and any necessary temporal, turbulence or component-local qualification.
 
@@ -63,4 +96,4 @@ Native SU2 configuration and output semantics follow the pinned [configuration t
 
 ## Local qualification record · 2026-10-17
 
-The full regression run passed 440 tests with native analysis, OpenCASCADE, OpenVDB, offscreen rendering and Redis jobs required. After the final evidence/contract additions, the complete affected analysis, job, contract and verification suites passed 72 tests against the final code, including real solver/Redis/MCP execution. The current repository collects 449 tests; these two run counts overlap and must not be added as distinct tests. Ruff formatting/lint and strict mypy passed. Viewer source was unchanged; a separate viewer build/browser run was not repeated for this slice. Remote Linux CI has not been inferred from these local runs.
+The preceding analysis-verification slice passed 440 tests in the broader regression run. For this temporal extension, all 82 affected native analysis, job, contract and adequacy tests passed in 252.74 seconds, including real SU2, Redis and MCP execution. After the final baseline-archive adjustment, the 39 contract/orchestration tests and the real transient SU2 case passed again. That transient fixture preserves duration and mesh identity but fails the declared pressure-stability check and mass balance, so it does not qualify an adequate transient design. Ruff formatting/lint, strict mypy and the diff whitespace check passed. Viewer source was unchanged; its build/browser checks were not repeated. Remote Linux CI has not been inferred from these local runs.

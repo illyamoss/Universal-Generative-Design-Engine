@@ -40,32 +40,59 @@ def balance_evidence(values, unit, verification):
     }
 
 
-def quantity_evidence(fields, summaries, verification):
+def quantity_value(fields, summaries, definition):
+    field = definition["field"]
+    if field not in fields or summaries[field]["unit"] != definition["unit"]:
+        raise ValueError(
+            f"Quantity {definition['name']} requires an available field and matching unit"
+        )
+    array = np.asarray(fields[field])
+    array = array.reshape(len(array), -1)
+    component = definition["component"]
+    if component == "magnitude":
+        if array.shape[1] not in {1, 3}:
+            raise ValueError(
+                "Magnitude requires a scalar/vector, not an unqualified tensor invariant"
+            )
+        values = np.linalg.norm(array, axis=1)
+    elif component < array.shape[1]:
+        values = array[:, component]
+    else:
+        raise ValueError(f"Quantity {definition['name']} component is out of range")
+    value = float(values.min() if definition["reduction"] == "minimum" else values.max())
+    if not math.isfinite(value):
+        raise ValueError("Verification quantity must be finite")
+    return value
+
+
+def quantity_evidence(
+    fields,
+    summaries,
+    verification,
+    temporal_values=None,
+    temporal_sample_count=1,
+    time_step_s=None,
+):
     quantities = {}
     checks = {}
     for definition in verification.get("quantities", []):
-        field = definition["field"]
-        if field not in fields or summaries[field]["unit"] != definition["unit"]:
-            raise ValueError(
-                f"Quantity {definition['name']} requires an available field and matching unit"
-            )
-        array = np.asarray(fields[field])
-        array = array.reshape(len(array), -1)
-        component = definition["component"]
-        if component == "magnitude":
-            if array.shape[1] not in {1, 3}:
-                raise ValueError(
-                    "Magnitude requires a scalar/vector, not an unqualified tensor invariant"
-                )
-            values = np.linalg.norm(array, axis=1)
-        elif component < array.shape[1]:
-            values = array[:, component]
+        time_reduction = definition.get("time_reduction", "final")
+        if time_reduction == "final":
+            value = quantity_value(fields, summaries, definition)
+            value_index = temporal_sample_count - 1
         else:
-            raise ValueError(f"Quantity {definition['name']} component is out of range")
-        value = float(values.min() if definition["reduction"] == "minimum" else values.max())
-        if not math.isfinite(value):
-            raise ValueError("Verification quantity must be finite")
-        quantities[definition["name"]] = {"value": value, "definition": definition}
+            if temporal_values is None or definition["name"] not in temporal_values:
+                raise ValueError(f"Temporal quantity {definition['name']} has no time samples")
+            value, value_index = temporal_values[definition["name"]]
+        evidence = {"value": value, "definition": definition}
+        if time_step_s is not None:
+            evidence.update(
+                time_reduction=time_reduction,
+                time_sample_count=temporal_sample_count,
+                time_step_index=value_index + 1,
+                physical_time_s=(value_index + 1) * time_step_s,
+            )
+        quantities[definition["name"]] = evidence
         lower, upper = definition.get("minimum"), definition.get("maximum")
         if lower is not None or upper is not None:
             checks[definition["name"]] = {
@@ -631,6 +658,28 @@ def solve_fluid(arguments):
             "minimum": np.min(array, axis=0).tolist(),
             "maximum": np.max(array, axis=0).tolist(),
         }
+    temporal_values = {}
+    if transient and any(
+        definition.get("time_reduction", "final") in {"minimum", "maximum"}
+        for definition in verification.get("quantities", [])
+    ):
+        tracked = [
+            definition
+            for definition in verification["quantities"]
+            if definition.get("time_reduction", "final") in {"minimum", "maximum"}
+        ]
+        for definition in tracked:
+            temporal_values[definition["name"]] = None
+        for index, path in enumerate(flow_paths):
+            snapshot = output if path == flow_path else meshio.read(path)
+            for definition in tracked:
+                value = quantity_value(snapshot.point_data, fields, definition)
+                previous = temporal_values[definition["name"]]
+                reduction = definition["time_reduction"]
+                if previous is None or (
+                    value < previous[0] if reduction == "minimum" else value > previous[0]
+                ):
+                    temporal_values[definition["name"]] = value, index
     meshio.write("results.vtu", output)
     return {
         "solver_completion": "completed",
@@ -656,7 +705,14 @@ def solve_fluid(arguments):
         ),
         "fields": fields,
         "field_recovery": "SU2 finite-volume solution at mesh points",
-        **quantity_evidence(output.point_data, fields, verification),
+        **quantity_evidence(
+            output.point_data,
+            fields,
+            verification,
+            temporal_values=temporal_values if transient else None,
+            temporal_sample_count=len(flow_paths) if transient else 1,
+            time_step_s=transient["time_step_s"] if transient else None,
+        ),
     }
 
 
@@ -723,6 +779,8 @@ def main():
             "mesh_adequacy": "not_evaluated",
             "requirement_satisfaction": "not_evaluated",
         }
+        mesh_path = Path("mesh.su2" if fluid else "mesh.msh")
+        result["mesh_identity"] = hashlib.sha256(mesh_path.read_bytes()).hexdigest()
         if fluid:
             stage = "solving"
             version_file = Path("/opt/su2/version.txt").read_text().splitlines()

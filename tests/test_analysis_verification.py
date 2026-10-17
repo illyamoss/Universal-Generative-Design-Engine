@@ -7,7 +7,11 @@ from pydantic import ValidationError
 
 from design_engine.adapters import analysis
 from design_engine.analysis_contracts import AnalysisVerification, StructuralArguments
-from design_engine.analysis_verification import assess_refinement, assess_solution
+from design_engine.analysis_verification import (
+    assess_refinement,
+    assess_solution,
+    assess_temporal_refinement,
+)
 
 
 def verification(sizes=None):
@@ -35,7 +39,23 @@ def report(value=0.001, count=100):
         "mesh_adequacy": "not_evaluated",
         "convergence": "converged",
         "conservation": {"status": "pass"},
-        "quantities": {"tip": {"value": value}},
+        "quantities": {
+            "tip": {
+                "value": value,
+                "definition": {
+                    "name": "tip",
+                    "field": "DISP",
+                    "component": 0,
+                    "reduction": "maximum",
+                    "time_reduction": "final",
+                    "unit": "m",
+                    "relative_tolerance": 0.02,
+                    "absolute_tolerance": 1e-8,
+                    "minimum": None,
+                    "maximum": None,
+                },
+            }
+        },
     }
 
 
@@ -89,6 +109,54 @@ def test_single_mesh_and_transient_completion_cannot_imply_adequacy():
     single["residual_convergence"] = "not_converged"
     assess_solution(single)
     assert single["solution_adequacy"] == "fail"
+    single["residual_convergence"] = "converged"
+    single["mesh_adequacy"] = "pass"
+    single["temporal_adequacy"] = "pass"
+    assess_solution(single)
+    assert single["solution_adequacy"] == "pass"
+
+
+def temporal_report(value=1.0, factor=1, *, duration=0.004, mesh="same-mesh"):
+    result = report(value)
+    result.update(
+        mesh_identity=mesh,
+        residual_convergence="converged",
+        flow_regime="transient",
+        physical_time_s=duration,
+        time_step_refinement_factor=factor,
+        time_step_s=duration / factor,
+        time_steps=factor,
+    )
+    return result
+
+
+def test_temporal_adequacy_needs_two_stable_pairs_on_same_mesh_and_duration():
+    settings = verification()
+    runs = [
+        temporal_report(1.0, 1),
+        temporal_report(1.01, 2),
+        temporal_report(1.015, 4),
+    ]
+    result = assess_temporal_refinement(runs, settings)
+    assert result["status"] == "pass"
+    assert result["same_mesh"] is True
+    assert result["same_physical_duration"] is True
+    runs[-1]["mesh_identity"] = "different-mesh"
+    assert assess_temporal_refinement(runs, settings)["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"physical_time_s": 0.005},
+        {"residual_convergence": "not_converged"},
+        {"conservation": {"status": "fail"}},
+    ],
+)
+def test_temporal_stability_cannot_hide_changed_duration_or_failed_solution(change):
+    runs = [temporal_report(1.0, 1), temporal_report(1.01, 2), temporal_report(1.015, 4)]
+    runs[0].update(change)
+    assert assess_temporal_refinement(runs, verification())["status"] == "fail"
 
 
 @pytest.mark.parametrize("sizes", [[5, 2.5], [5, 5, 2.5], [5, 2.5, 3], [5, 2.5, 0]])
@@ -129,7 +197,7 @@ def test_refinement_cancel_and_failure_keep_partial_solutions_unpublished(tmp_pa
         return report()
 
     monkeypatch.setattr(analysis, "_run_single", fake_single)
-    with pytest.raises(analysis.AnalysisFailure, match="Refinement level 1"):
+    with pytest.raises(analysis.AnalysisFailure, match="Mesh refinement level 1"):
         analysis.run(tmp_path)
     assert not (tmp_path / "results.vtu").exists()
     assert (tmp_path / "refinement/level_000/results.vtu").exists()
@@ -162,6 +230,54 @@ def test_finest_result_and_all_level_identity_are_preserved(tmp_path, monkeypatc
     assert json.loads((tmp_path / "request.json").read_text()) == original
     assert len(result["refinement"]["levels"]) == 3
     assert json.loads((tmp_path / "report.json").read_text()) == result
+
+
+def test_spatial_and_temporal_studies_keep_mesh_fixed_for_time_comparisons(tmp_path, monkeypatch):
+    original = prepare_study(tmp_path)
+    original["name"] = "analysis.fluid_internal"
+    original["arguments"].update(
+        transient={"time_step_s": 0.001, "time_steps": 4, "inner_iterations": 20},
+        verification={
+            **original["arguments"]["verification"],
+            "time_step_refinement_factors": [1, 2, 4],
+        },
+    )
+    (tmp_path / "request.json").write_text(json.dumps(original))
+    calls = []
+
+    def fake_single(directory, **kwargs):
+        settings = json.loads((directory / "request.json").read_text())
+        arguments = settings["arguments"]
+        size = arguments["size_mm"]
+        transient = arguments["transient"]
+        factor = round(0.001 / transient["time_step_s"])
+        calls.append((size, transient["time_step_s"], transient["time_steps"]))
+        (directory / "results.vtu").write_text(f"{size}:{factor}")
+        result = report(1 + (5 - size) * 0.001 + factor * 0.002, round(1000 / size))
+        result.update(
+            mesh_identity=f"mesh-{size}",
+            residual_convergence="converged",
+            flow_regime="transient",
+            physical_time_s=transient["time_step_s"] * transient["time_steps"],
+        )
+        return result
+
+    monkeypatch.setattr(analysis, "_run_single", fake_single)
+    result = analysis.run(tmp_path)
+    assert calls == [
+        (5, 0.001, 4),
+        (3.5, 0.001, 4),
+        (2.5, 0.001, 4),
+        (2.5, 0.0005, 8),
+        (2.5, 0.00025, 16),
+    ]
+    assert result["mesh_adequacy"] == "pass"
+    assert result["temporal_adequacy"] == "pass"
+    assert result["solution_adequacy"] == "pass"
+    assert result["refinement"]["status"] == "pass"
+    assert (tmp_path / "results.vtu").read_text() == "2.5:4"
+    assert (tmp_path / "temporal/level_000/request.json").is_file()
+    assert json.loads((tmp_path / "request.json").read_text()) == original
 
 
 def test_refinement_never_compares_different_source_or_runtime_identities():

@@ -24,6 +24,7 @@ class AnalysisQuantity(StrictModel):
     field: str = Field(min_length=1, max_length=80)
     component: Annotated[int, Field(ge=0)] | Literal["magnitude"] = 0
     reduction: Literal["minimum", "maximum"] = "maximum"
+    time_reduction: Literal["final", "minimum", "maximum"] = "final"
     unit: str = Field(min_length=1, max_length=40)
     relative_tolerance: float = Field(default=0.02, ge=0, allow_inf_nan=False)
     absolute_tolerance: float = Field(default=0, ge=0, allow_inf_nan=False)
@@ -41,6 +42,10 @@ class AnalysisVerification(StrictModel):
     quantities: list[AnalysisQuantity] = Field(min_length=1)
     # Full, explicitly requested sequence; no automatic change to mesh or solver settings.
     mesh_sizes_mm: list[Positive] | None = Field(default=None, min_length=3)
+    # Integer factors preserve the requested physical duration exactly.
+    time_step_refinement_factors: list[Annotated[int, Field(ge=1)]] | None = Field(
+        default=None, min_length=3
+    )
     balance_relative_tolerance: float = Field(default=0.01, gt=0, lt=1, allow_inf_nan=False)
     balance_absolute_tolerances: dict[BalanceUnit, Nonnegative] = Field(
         default_factory=_balance_tolerances
@@ -56,12 +61,34 @@ class AnalysisVerification(StrictModel):
             for coarse, fine in zip(self.mesh_sizes_mm, self.mesh_sizes_mm[1:], strict=False)
         ):
             raise ValueError("Mesh sizes must be strictly decreasing")
+        if self.time_step_refinement_factors and (
+            self.time_step_refinement_factors[0] != 1
+            or any(
+                coarse >= fine
+                for coarse, fine in zip(
+                    self.time_step_refinement_factors,
+                    self.time_step_refinement_factors[1:],
+                    strict=False,
+                )
+            )
+        ):
+            raise ValueError("Time-step refinement factors must increase from 1")
         return self
 
 
-def validate_refinement(size: float, verification: AnalysisVerification | None) -> None:
+def validate_refinement(
+    size: float, verification: AnalysisVerification | None, *, transient: bool = False
+) -> None:
     if verification and verification.mesh_sizes_mm and verification.mesh_sizes_mm[0] != size:
         raise ValueError("First refinement mesh size must equal size_mm")
+    if verification and verification.time_step_refinement_factors and not transient:
+        raise ValueError("Time-step refinement requires transient fluid analysis")
+    if (
+        not transient
+        and verification
+        and any(quantity.time_reduction != "final" for quantity in verification.quantities)
+    ):
+        raise ValueError("Time reductions require transient fluid analysis")
 
 
 class BoundaryRegion(StrictModel):
@@ -280,7 +307,7 @@ class FluidArguments(MeshSettings):
 
     @model_validator(mode="after")
     def inlet_outlet_regions(self) -> Self:
-        validate_refinement(self.size_mm, self.verification)
+        validate_refinement(self.size_mm, self.verification, transient=self.transient is not None)
         names = [region.name.casefold() for region in self.regions]
         if len(names) != len(set(names)) or any(
             name in {"wall", "fluid", "body"} for name in names

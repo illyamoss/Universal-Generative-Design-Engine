@@ -11,7 +11,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from design_engine.analysis_verification import assess_refinement, assess_solution
+from design_engine.analysis_verification import (
+    assess_refinement,
+    assess_solution,
+    assess_temporal_refinement,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,51 +38,149 @@ def run(
     request = json.loads((directory / "request.json").read_text())
     verification = request["arguments"].get("verification")
     sizes = verification.get("mesh_sizes_mm") if verification else None
-    if not sizes:
-        report = _run_single(directory, cancelled=cancelled, job_id=job_id)
-        if request["name"] != "mesh.generate":
-            assess_solution(report)
-            (directory / "report.json").write_text(json.dumps(report, indent=2))
-        return report
     reports = []
-    for index, size in enumerate(sizes):
-        if cancelled is not None and cancelled():
-            raise AnalysisCancelled("Refinement study cancelled or attempt superseded")
-        level = directory / "refinement" / f"level_{index:03}"
-        level.mkdir(parents=True)
-        shutil.copyfile(directory / "source.step", level / "source.step")
-        arguments = {
-            **request["arguments"],
-            "size_mm": size,
-            "verification": {**verification, "mesh_sizes_mm": None},
-        }
-        (level / "request.json").write_text(json.dumps({**request, "arguments": arguments}))
-        try:
-            report = _run_single(level, cancelled=cancelled, job_id=job_id)
-        except AnalysisCancelled:
-            raise
-        except AnalysisFailure as exc:
-            raise AnalysisFailure(f"Refinement level {index}: {exc}", exc.stage) from exc
-        reports.append(
-            {**report, "size_mm": size, "evidence_directory": str(level.relative_to(directory))}
-        )
-        if (
-            sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
-            > 256 * 1024 * 1024
-        ):
-            raise AnalysisFailure(
-                "Refinement evidence exceeds the 256 MiB delivery budget", "refinement"
+    if sizes:
+        for index, size in enumerate(sizes):
+            if cancelled is not None and cancelled():
+                raise AnalysisCancelled("Refinement study cancelled or attempt superseded")
+            level = directory / "refinement" / f"level_{index:03}"
+            level.mkdir(parents=True)
+            shutil.copyfile(directory / "source.step", level / "source.step")
+            arguments = {
+                **request["arguments"],
+                "size_mm": size,
+                "verification": {**verification, "mesh_sizes_mm": None},
+            }
+            (level / "request.json").write_text(json.dumps({**request, "arguments": arguments}))
+            try:
+                level_report = _run_single(level, cancelled=cancelled, job_id=job_id)
+            except AnalysisCancelled:
+                raise
+            except AnalysisFailure as exc:
+                raise AnalysisFailure(f"Mesh refinement level {index}: {exc}", exc.stage) from exc
+            reports.append(
+                {
+                    **level_report,
+                    "size_mm": size,
+                    "evidence_directory": str(level.relative_to(directory)),
+                }
             )
-    # The selected result/mesh/solver deck always belong to the finest requested mesh.
-    for path in level.iterdir():
-        if path.is_file() and path.name not in {"source.step", "request.json"}:
-            shutil.copyfile(path, directory / path.name)
-    report = dict(reports[-1])
-    report["refinement"] = assess_refinement(reports, verification)
-    report["mesh_adequacy"] = report["refinement"]["status"]
-    assess_solution(report)
+            _enforce_evidence_budget(directory, "Mesh refinement")
+        report = dict(reports[-1])
+        report["refinement"] = assess_refinement(reports, verification)
+        report["mesh_adequacy"] = report["refinement"]["status"]
+        selected_directory = directory / reports[-1]["evidence_directory"]
+        _publish_selected_run(selected_directory, directory)
+    else:
+        report = _run_single(directory, cancelled=cancelled, job_id=job_id)
+
+    factors = verification.get("time_step_refinement_factors") if verification else None
+    if factors:
+        transient = request["arguments"]["transient"]
+        mesh_size = sizes[-1] if sizes else request["arguments"]["size_mm"]
+        mesh_refinement = report.get("refinement")
+        base_report = dict(report)
+        base_report.pop("refinement", None)
+        base_report.update(
+            time_step_refinement_factor=1,
+            time_step_s=transient["time_step_s"],
+            time_steps=transient["time_steps"],
+        )
+        base_source = directory / base_report.get("evidence_directory", ".")
+        base_report["evidence_directory"] = _archive_temporal_baseline(directory, base_source)
+        temporal_reports = [base_report]
+        _enforce_evidence_budget(directory, "Time-step refinement")
+        for index, factor in enumerate(factors[1:], start=1):
+            if cancelled is not None and cancelled():
+                raise AnalysisCancelled("Time-step refinement cancelled or attempt superseded")
+            level = directory / "temporal" / f"level_{index:03}"
+            level.mkdir(parents=True)
+            shutil.copyfile(directory / "source.step", level / "source.step")
+            arguments = {
+                **request["arguments"],
+                "size_mm": mesh_size,
+                "transient": {
+                    **transient,
+                    "time_step_s": transient["time_step_s"] / factor,
+                    "time_steps": transient["time_steps"] * factor,
+                },
+                "verification": {
+                    **verification,
+                    "mesh_sizes_mm": None,
+                    "time_step_refinement_factors": None,
+                },
+            }
+            (level / "request.json").write_text(json.dumps({**request, "arguments": arguments}))
+            try:
+                level_report = _run_single(level, cancelled=cancelled, job_id=job_id)
+            except AnalysisCancelled:
+                raise
+            except AnalysisFailure as exc:
+                raise AnalysisFailure(
+                    f"Time-step refinement level {index}: {exc}", exc.stage
+                ) from exc
+            temporal_reports.append(
+                {
+                    **level_report,
+                    "size_mm": mesh_size,
+                    "time_step_refinement_factor": factor,
+                    "time_step_s": arguments["transient"]["time_step_s"],
+                    "time_steps": arguments["transient"]["time_steps"],
+                    "evidence_directory": str(level.relative_to(directory)),
+                }
+            )
+            _enforce_evidence_budget(directory, "Time-step refinement")
+        report = dict(temporal_reports[-1])
+        report["temporal_refinement"] = assess_temporal_refinement(temporal_reports, verification)
+        report["temporal_adequacy"] = report["temporal_refinement"]["status"]
+        report["mesh_adequacy"] = base_report.get("mesh_adequacy", "not_evaluated")
+        if sizes:
+            report["refinement"] = mesh_refinement
+        _publish_selected_run(directory / report["evidence_directory"], directory)
+
+    if request["name"] != "mesh.generate":
+        assess_solution(report)
     (directory / "report.json").write_text(json.dumps(report, indent=2))
+    if sizes or factors:
+        _enforce_evidence_budget(directory, "Analysis refinement")
     return report
+
+
+def _publish_selected_run(source: Path, destination: Path) -> None:
+    """Copy the chosen native run's top-level outputs into the ordinary result package."""
+    if source.resolve() == destination.resolve():
+        return
+    for path in source.iterdir():
+        if path.is_file() and path.name not in {"source.step", "request.json"}:
+            shutil.copyfile(path, destination / path.name)
+
+
+def _archive_temporal_baseline(directory: Path, source: Path) -> str:
+    """Retain the base-step solution as the first complete temporal evidence level."""
+    destination = directory / "temporal" / "level_000"
+    if source.resolve() == directory.resolve():
+        entries = [
+            path for path in directory.iterdir() if path.name not in {"refinement", "temporal"}
+        ]
+        destination.mkdir(parents=True)
+        for path in entries:
+            target = destination / path.name
+            if path.is_dir():
+                shutil.copytree(path, target)
+            else:
+                shutil.copyfile(path, target)
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, destination)
+    return str(destination.relative_to(directory))
+
+
+def _enforce_evidence_budget(directory: Path, study: str) -> None:
+    if (
+        sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
+        > 256 * 1024 * 1024
+    ):
+        raise AnalysisFailure(f"{study} evidence exceeds the 256 MiB delivery budget", "refinement")
 
 
 def _run_single(

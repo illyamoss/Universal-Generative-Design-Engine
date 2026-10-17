@@ -53,6 +53,11 @@ residuals are retained. `spatial_order` explicitly selects first/second-order FD
 second); the solver never silently changes accuracy. One run does not establish mesh
 adequacy or validate a production design.
 
+Transient verification can explicitly refine the physical time step while preserving the
+requested total duration. Time-observable reductions can select the final, minimum or maximum
+declared spatial quantity across saved steps. Overall transient adequacy requires both a spatial
+mesh study and a temporal study, each with its own stable evidence.
+
 The implementation does not impose a straight-passage, single-volume, single-inlet,
 single-outlet or axis-alignment restriction. Boundary ports must be planar CAD faces, and
 the present SU2 path covers constant-density incompressible laminar/SA/SST flow.

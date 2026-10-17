@@ -203,3 +203,81 @@ def test_capability_discovery_advertises_verification_scope_and_typed_inputs():
     assert {"mesh_sizes_mm", "quantities", "balance_absolute_tolerances"} <= definitions[
         "AnalysisVerification"
     ]["properties"].keys()
+    assert "time_step_refinement_factors" in definitions["AnalysisVerification"]["properties"]
+    assert "time_reduction" in definitions["AnalysisQuantity"]["properties"]
+
+
+def test_transient_contract_accepts_explicit_time_step_study_and_time_reduction():
+    arguments = FluidArguments.model_validate(
+        {
+            **fluid_arguments(),
+            "transient": {"time_step_s": 0.001, "time_steps": 4},
+            "verification": {
+                "time_step_refinement_factors": [1, 2, 4],
+                "quantities": [
+                    {
+                        "name": "peak_pressure",
+                        "field": "Pressure",
+                        "unit": "Pa",
+                        "time_reduction": "maximum",
+                    }
+                ],
+            },
+        }
+    )
+    assert arguments.verification is not None
+    assert arguments.verification.time_step_refinement_factors == [1, 2, 4]
+    assert arguments.verification.quantities[0].time_reduction == "maximum"
+
+
+@pytest.mark.parametrize(
+    "verification",
+    [
+        {
+            "time_step_refinement_factors": [2, 4, 8],
+            "quantities": [{"name": "q", "field": "Pressure", "unit": "Pa"}],
+        },
+        {
+            "time_step_refinement_factors": [1, 2, 2],
+            "quantities": [{"name": "q", "field": "Pressure", "unit": "Pa"}],
+        },
+    ],
+)
+def test_transient_contract_requires_factors_to_start_at_one_and_increase(verification):
+    with pytest.raises(ValidationError, match="Time-step refinement factors"):
+        FluidArguments.model_validate(
+            {
+                **fluid_arguments(),
+                "transient": {"time_step_s": 0.001, "time_steps": 4},
+                "verification": verification,
+            }
+        )
+
+
+def test_time_refinement_and_time_reductions_require_transient_fluid():
+    with pytest.raises(ValidationError, match="requires transient fluid analysis"):
+        FluidArguments.model_validate(
+            {
+                **fluid_arguments(),
+                "verification": {
+                    "time_step_refinement_factors": [1, 2, 4],
+                    "quantities": [{"name": "q", "field": "Pressure", "unit": "Pa"}],
+                },
+            }
+        )
+    with pytest.raises(ValidationError, match="Time reductions require transient"):
+        FluidArguments.model_validate(
+            {
+                **fluid_arguments(),
+                "verification": {
+                    "quantities": [
+                        {
+                            "name": "q",
+                            "field": "Pressure",
+                            "unit": "Pa",
+                            "time_reduction": "maximum",
+                        }
+                    ]
+                },
+            }
+        )

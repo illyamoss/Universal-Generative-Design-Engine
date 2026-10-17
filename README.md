@@ -120,7 +120,12 @@ branching, turbulence and transient fixtures exercise the real libraries and rep
 convergence separately. One run does not establish mesh adequacy or design approval.
 Optional verification studies run at least three explicitly requested mesh sizes, retain
 all native inputs/results and assess selected-quantity stability, convergence and
-conservation. Design limits are checked separately. The coarse angled branch converges
+conservation. Transient fluid studies can also refine time steps over an unchanged physical
+duration and compare final, peak or minimum quantity values across the saved steps. A transient
+adequacy pass requires both spatial and temporal evidence. The current real transient fixture
+shows step-sensitive pressure peaks and failed mass balance, so it is correctly rejected; no
+transient design is yet qualified as adequate. Design limits are checked separately.
+The coarse angled branch converges
 with explicitly requested first-order FDS but fails mass balance, so it is not reported
 as adequate. See [analysis](docs/specifications/28-meshing-and-linear-analysis.md) and
 [verification](docs/specifications/29-analysis-verification.md).

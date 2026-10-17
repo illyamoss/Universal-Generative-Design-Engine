@@ -150,10 +150,15 @@ class OperationDefinition:
                     "default_residual_target_log10": -8,
                     "residual_scope": "all active pressure, velocity and turbulence equations",
                     "branch_qualification": "explicit first-order residual convergence; coarse mass balance fails",
+                    "transient_temporal_case": (
+                        "native time-step study detects an unstable peak and failed mass balance; "
+                        "overall adequacy fails"
+                    ),
                     "native_tests": [
                         "tests/test_analysis.py::test_internal_duct_flow_matches_square_duct_pressure_drop",
                         "tests/test_analysis.py::test_internal_flow_turbulence_models",
                         "tests/test_analysis.py::test_internal_flow_transient_time_domain",
+                        "tests/test_analysis.py::test_transient_time_step_refinement_rejects_unstable_unbalanced_solution",
                         "tests/test_analysis.py::test_branched_internal_flow_supports_multiple_ports",
                         "tests/test_analysis.py::test_internal_flow_accepts_multiple_fluid_volumes",
                     ],
@@ -176,12 +181,18 @@ class OperationDefinition:
                 "mesh_refinement": "explicit sequence of at least three decreasing mesh sizes",
                 "stability": "two successive comparisons of declared quantities within tolerances",
                 "checks": ["solver_convergence", "global_conservation", "mesh_stability"],
+                "transient_time_refinement": (
+                    "fluid only; increasing integer factors preserve physical duration; "
+                    "temporal adequacy is reported separately"
+                ),
+                "transient_solution_adequacy": ("requires both spatial mesh and temporal studies"),
                 "single_mesh_adequacy": "not_evaluated",
-                "scope": "selected spatial quantities; no automatic design approval or temporal certification",
+                "scope": "selected spatial/time quantities; no automatic design approval",
                 "native_tests": [
                     "tests/test_analysis.py::test_production_refinement_preserves_evidence_and_checks_design_limits",
                     "tests/test_analysis.py::test_production_cantilever_refinement_matches_beam_reference",
                     "tests/test_analysis.py::test_fluid_refinement_retains_all_meshes_and_rejects_unstable_quantities",
+                    "tests/test_analysis.py::test_transient_time_step_refinement_rejects_unstable_unbalanced_solution",
                 ],
             }
         return {

@@ -105,7 +105,7 @@ Gmsh is the default mesher, not a guarantee that every geometry or boundary-laye
 
 Each mode declares variables, bounds, objectives, constraints, budget and stopping conditions. Discrete choices and topology changes are not assumed differentiable. Do not silently substitute another method for an adjoint request. Check derivatives on small fixtures; independently reanalyze the final candidate. General topology optimization uses a qualified existing implementation when a complete path is unavailable in the selected stack.
 
-Process success, convergence, mesh adequacy and requirement satisfaction are separate result fields. Explicit mesh-refinement studies retain every level and compare declared quantities with convergence/conservation evidence; their numerical pass is scoped as specified in [29](29-analysis-verification.md). Constraints are pass/fail/not-evaluated with evidence; changed inputs invalidate dependent evidence. No screenshot substitutes for numerical checks.
+Process success, convergence, mesh adequacy, temporal adequacy and requirement satisfaction are separate result fields. Explicit mesh and transient time-step studies retain every level and compare declared quantities with convergence/conservation evidence; numerical passes are scoped as specified in [29](29-analysis-verification.md). Constraints are pass/fail/not-evaluated with evidence; changed inputs invalidate dependent evidence. No screenshot substitutes for numerical checks.
 
 ## 7. Inspection and output
 

@@ -454,6 +454,72 @@ def test_internal_flow_transient_time_domain(tmp_path, turbulence_model):
 
 
 @pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_transient_time_step_refinement_rejects_unstable_unbalanced_solution(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    identity = made["outputs"]["duct"]["object_id"]
+    args = internal_fluid(identity, size=2.5)
+    args["transient"] = {"time_step_s": 0.001, "time_steps": 3, "inner_iterations": 120}
+    args["initial_velocity_m_s"] = [1, 0, 0]
+    args["cfl_number"] = 5
+    args["spatial_order"] = 1
+    args["residual_target_log10"] = -5
+    args["verification"] = {
+        "time_step_refinement_factors": [1, 2, 4],
+        "quantities": [
+            {
+                "name": "peak_pressure",
+                "field": "Pressure",
+                "unit": "Pa",
+                "reduction": "maximum",
+                "time_reduction": "maximum",
+                "relative_tolerance": 0.02,
+                "absolute_tolerance": 1e-5,
+            }
+        ],
+    }
+    args["regions"][0]["velocity_m_s"] = [1, 0, 0]
+    args.pop("inlet_velocity_m_s")
+    args.pop("outlet_pressure_pa")
+    result = engine.analyze(
+        request(workspace, made["result_revision"], "analysis.fluid_internal", args, "time-refine")
+    )
+    assert result["status"] == "succeeded", json.dumps(result, indent=2)
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    assert evidence["temporal_adequacy"] == "fail"
+    assert evidence["mesh_adequacy"] == "not_evaluated"
+    assert evidence["solution_adequacy"] == "fail"
+    assert evidence["temporal_refinement"]["same_mesh"] is True
+    assert evidence["temporal_refinement"]["same_physical_duration"] is True
+    assert any(
+        item["status"] == "fail"
+        for comparison in evidence["temporal_refinement"]["comparisons"]
+        for item in comparison["quantities"].values()
+    )
+    assert any(
+        level["conservation"]["status"] == "fail"
+        for level in evidence["temporal_refinement"]["levels"]
+    )
+    assert [
+        level["time_step_refinement_factor"] for level in evidence["temporal_refinement"]["levels"]
+    ] == [
+        1,
+        2,
+        4,
+    ]
+    quantity = evidence["quantities"]["peak_pressure"]
+    assert quantity["time_reduction"] == "maximum"
+    assert quantity["time_sample_count"] == 12
+    assert quantity["physical_time_s"] == pytest.approx(quantity["time_step_index"] * 0.00025)
+    with zipfile.ZipFile(engine.artifact(workspace, output["package_artifact_id"])) as package:
+        names = set(package.namelist())
+        assert "temporal/level_000/request.json" in names
+        assert "temporal/level_001/request.json" in names
+        assert "temporal/level_002/request.json" in names
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
 def test_branched_internal_flow_supports_multiple_ports(tmp_path):
     engine, workspace, revision = start(tmp_path)
     main = box(engine, workspace, revision, "main", [100, 10, 10])
@@ -1002,7 +1068,7 @@ def test_native_refinement_failure_publishes_diagnostics_without_partial_solutio
         request(workspace, made["result_revision"], "analysis.structural", args)
     )
     assert result["status"] == "failed", result
-    assert "Refinement level 2" in result["error"]["message"]
+    assert "Mesh refinement level 2" in result["error"]["message"]
     output = result["outputs"]["result"]
     assert "result_artifact_id" not in output
     assert engine.workspace(workspace)["main_revision"] == made["result_revision"]
