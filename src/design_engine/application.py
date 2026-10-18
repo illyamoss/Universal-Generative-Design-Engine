@@ -296,7 +296,10 @@ class Engine:
         selected_ids = arguments.get(
             "object_ids", [arguments.get("target_id"), arguments.get("tool_id")]
         )
-        if operation.name == "inspection.assembly_interference":
+        if operation.name in {
+            "inspection.assembly_interference",
+            "inspection.assembly_motion",
+        }:
             assembly = document.get("assembly")
             if assembly is None:
                 raise EngineError("not_found", "Revision has no prescribed assembly")
@@ -320,6 +323,8 @@ class Engine:
                 if operation.name.endswith("snapshot")
                 else "overlay.glb"
                 if operation.name == "inspection.result_overlay"
+                else "motion.json"
+                if operation.name == "inspection.assembly_motion"
                 else "section.vtp"
             )
             try:
@@ -412,6 +417,141 @@ class Engine:
                         }
                         for identity in selected_ids
                     ]
+                elif operation.name == "inspection.assembly_motion":
+                    assembly = document.get("assembly")
+                    if assembly is None:
+                        raise EngineError("not_found", "Revision has no prescribed assembly")
+                    assembly_definition = assembly["definition"]
+                    identities = list(assembly["reference_artifacts"])
+                    if set(arguments["density_kg_m3"]) != set(identities):
+                        raise EngineError(
+                            "invalid_input",
+                            "Provide one positive density for every assembly part and no others",
+                        )
+                    all_joints = [
+                        *assembly_definition["joints"],
+                        *assembly_definition.get("closure_joints", []),
+                    ]
+                    joints_by_id = {joint["id"]: joint for joint in all_joints}
+                    for drive in arguments["drives"]:
+                        joint = joints_by_id.get(drive["joint_id"])
+                        if joint is None:
+                            raise EngineError("invalid_input", "Drive references an unknown joint")
+                        expected_unit = {"revolute": "rad/s", "slider": "m/s"}.get(joint["kind"])
+                        if drive["unit"] != expected_unit:
+                            raise EngineError(
+                                "invalid_input",
+                                "Only revolute rad/s and slider m/s speed drives are supported",
+                            )
+                        if joint.get("lower") is not None and joint.get("upper") is not None:
+                            start = joint["position"]
+                            displacement = drive["speed"] * arguments["duration_s"]
+                            final = (
+                                start + math.degrees(displacement)
+                                if joint["kind"] == "revolute"
+                                else start + displacement * 1000
+                            )
+                            if not joint["lower"] <= final <= joint["upper"]:
+                                raise EngineError(
+                                    "invalid_input",
+                                    f"Drive {drive['joint_id']} would exceed its declared joint limits",
+                                )
+                    mass_data = assembly_adapter.mass_properties(
+                        [
+                            {
+                                "object_id": identity,
+                                "path": str(
+                                    self.artifact(
+                                        request.workspace_id,
+                                        assembly["reference_artifacts"][identity],
+                                    )
+                                ),
+                                "density_kg_m3": arguments["density_kg_m3"][identity],
+                            }
+                            for identity in identities
+                        ]
+                    )
+                    simulation = assembly_adapter.simulate(
+                        {
+                            "definition": assembly_definition,
+                            "placement": assembly["placement"],
+                            "parts": mass_data["parts"],
+                            "gravity_m_s2": arguments["gravity_m_s2"],
+                            "duration_s": arguments["duration_s"],
+                            "time_step_s": arguments["time_step_s"],
+                            "sample_interval_s": arguments["sample_interval_s"],
+                            "drives": arguments["drives"],
+                        }
+                    )
+                    collision = assembly_adapter.motion_interference(
+                        {
+                            "parts": [
+                                {
+                                    "object_id": identity,
+                                    "path": str(
+                                        self.artifact(
+                                            request.workspace_id,
+                                            assembly["reference_artifacts"][identity],
+                                        )
+                                    ),
+                                }
+                                for identity in identities
+                            ],
+                            "samples": simulation["samples"],
+                            "minimum_clearance_mm": arguments["minimum_clearance_mm"],
+                        }
+                    )
+                    source_artifacts = [
+                        {
+                            "object_id": identity,
+                            "source_artifact_id": assembly["reference_artifacts"][identity],
+                            "representation": "opencascade_brep",
+                        }
+                        for identity in identities
+                    ]
+                    trajectory = {
+                        "schema_version": 1,
+                        "workspace_id": request.workspace_id,
+                        "source_revision": request.source_revision,
+                        "root_id": assembly_definition["root_id"],
+                        "source_artifacts": source_artifacts,
+                        "simulation": simulation,
+                        "collision_check": collision,
+                    }
+                    output_path.write_text(json.dumps(trajectory), encoding="utf-8")
+                    conversions = source_artifacts
+                    evidence = {
+                        "status": "pass"
+                        if simulation["constraint_status"] == "pass"
+                        and collision["status"] == "pass"
+                        else "fail",
+                        "dynamics_backend": simulation["backend"],
+                        "dynamics_version": simulation["version"],
+                        "collision_backend": collision["backend"],
+                        "collision_version": collision["version"],
+                        "constraint_status": simulation["constraint_status"],
+                        "maximum_constraint_translation_residual_m": simulation[
+                            "maximum_constraint_translation_residual_m"
+                        ],
+                        "maximum_constraint_orientation_residual_rad": simulation[
+                            "maximum_constraint_orientation_residual_rad"
+                        ],
+                        "constraint_translation_tolerance_m": simulation[
+                            "constraint_translation_tolerance_m"
+                        ],
+                        "constraint_orientation_tolerance_rad": simulation[
+                            "constraint_orientation_tolerance_rad"
+                        ],
+                        "collision_status": collision["status"],
+                        "solver_steps": simulation["solver_steps"],
+                        "sample_count": collision["sample_count"],
+                        "sample_interval_s": simulation["sample_interval_s"],
+                        "checked_pair_samples": collision["checked_pair_samples"],
+                        "collision_checked_times_s": collision["checked_times_s"],
+                        "collision_coverage": collision["coverage"],
+                        "continuous_motion_evaluated": False,
+                        "trajectory_artifact_media_type": "application/json",
+                    }
                 elif operation.name == "inspection.cad_clearance":
                     if any(
                         by_id[identity]["representation"] != "opencascade_brep"
@@ -484,6 +624,8 @@ class Engine:
                         if output_path.suffix == ".png"
                         else "model/gltf-binary"
                         if output_path.suffix == ".glb"
+                        else "application/json"
+                        if output_path.suffix == ".json"
                         else "application/vnd.vtk.vtp",
                     )
                 ]
@@ -2751,6 +2893,18 @@ class Engine:
             temporary = Path(directory)
             try:
                 placement = assembly_adapter.poses(normalized)
+                failed_closures = [
+                    item["joint_id"]
+                    for item in placement.get("closure_checks", [])
+                    if item.get("status") != "pass"
+                ]
+                if failed_closures:
+                    raise EngineError(
+                        "invalid_input",
+                        "Closed-loop attachment frames must coincide and satisfy their joint axes "
+                        f"at the prescribed starting pose; failed: {failed_closures}",
+                        operation.id,
+                    )
                 staged_parts = []
                 for index, part in enumerate(definition.parts):
                     identity = part.object_id

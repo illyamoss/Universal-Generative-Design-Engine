@@ -255,6 +255,19 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         return engine_inspect(request)
 
     @mcp.tool()
+    def engine_simulate_assembly_motion(request: InspectRequest) -> dict[str, Any]:
+        """Simulate a revision-pinned assembly trajectory and check exact clearance at its samples."""
+        if request.operation.name != "inspection.assembly_motion":
+            return {
+                "status": "failed",
+                "error": {
+                    "code": "invalid_input",
+                    "message": "Expected inspection.assembly_motion",
+                },
+            }
+        return engine_inspect(request)
+
+    @mcp.tool()
     def engine_fork_revision(request: ExecuteRequest) -> dict[str, Any]:
         """Create a named alternative through revision.fork."""
         if len(request.operations) != 1 or request.operations[0].name != "revision.fork":

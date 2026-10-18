@@ -96,7 +96,7 @@ Set explicit tolerance, extent, memory, voxel/triangle and runtime budgets. Reje
 
 ## 6. Assemblies, physics and design exploration
 
-Assemblies retain separate parts, transforms and fixed/revolute/slider/ball joints with frames and limits. Prescribed configurations use library transforms; interference uses native distance/intersection queries. Sampled motion reports sampling coverage. Coupled kinematic solving, dynamics and continuous collision guarantees require a qualified established backend when introduced; no custom solver.
+Assemblies retain separate parts, transforms and fixed/revolute/slider/ball joints with frames and limits. Optional closure constraints and rigid-body motion delegate to Project Chrono; CAD mass properties and exact B-Rep clearance/intersection checks at every reported motion sample use OpenCASCADE. Revision-pinned trajectory evidence reports constraint residuals and sampling coverage. Inter-sample collision freedom and collision response are not claimed; no custom solver.
 
 **Analysis pipeline:** immutable design revision → validated materials, loads, boundaries/contacts → Gmsh mesh with preserved region/boundary labels → quality checks and solver export → CalculiX/SU2 → convergence/physical checks → library-based field mapping and results.
 

@@ -96,11 +96,29 @@ class AssemblyJoint(StrictModel):
         return self
 
 
+class AssemblyClosureJoint(StrictModel):
+    """A native kinematic constraint that closes a prescribed assembly tree."""
+
+    id: str = Field(min_length=1, max_length=80)
+    parent_id: str
+    child_id: str
+    parent_frame: str
+    child_frame: str
+    kind: Literal["fixed", "revolute", "slider", "ball"]
+
+    @model_validator(mode="after")
+    def distinct_parts(self) -> Self:
+        if self.parent_id == self.child_id:
+            raise ValueError("Closure joint parts must be distinct")
+        return self
+
+
 class DefineAssemblyArguments(StrictModel):
     root_id: str
     root_pose: RigidFrame = Field(default_factory=RigidFrame)
     parts: list[AssemblyPart] = Field(min_length=2, max_length=16)
     joints: list[AssemblyJoint] = Field(min_length=1, max_length=15)
+    closure_joints: list[AssemblyClosureJoint] = Field(default_factory=list, max_length=64)
     unit: Literal["mm"]
 
     @model_validator(mode="after")
@@ -108,7 +126,10 @@ class DefineAssemblyArguments(StrictModel):
         parts = {part.object_id: {frame.name for frame in part.frames} for part in self.parts}
         if len(parts) != len(self.parts) or self.root_id not in parts:
             raise ValueError("Parts must be distinct and contain root_id")
-        if len({joint.id for joint in self.joints}) != len(self.joints):
+        joint_ids = [joint.id for joint in self.joints] + [
+            joint.id for joint in self.closure_joints
+        ]
+        if len(set(joint_ids)) != len(joint_ids):
             raise ValueError("Joint IDs must be unique")
         children: set[str] = set()
         for joint in self.joints:
@@ -122,6 +143,14 @@ class DefineAssemblyArguments(StrictModel):
             if joint.child_id == self.root_id or joint.child_id in children:
                 raise ValueError("Each child requires one parent and root cannot be a child")
             children.add(joint.child_id)
+        for closure_joint in self.closure_joints:
+            if (
+                closure_joint.parent_id not in parts
+                or closure_joint.child_id not in parts
+                or closure_joint.parent_frame not in parts[closure_joint.parent_id]
+                or closure_joint.child_frame not in parts[closure_joint.child_id]
+            ):
+                raise ValueError("Closure joint parts and named attachment frames must exist")
         visited = {self.root_id}
         while True:
             expanded = visited | {
@@ -141,3 +170,41 @@ class ConfigureAssemblyArguments(StrictModel):
     positions: dict[str, JointPosition] = Field(default_factory=dict, max_length=15)
     root_pose: RigidFrame | None = None
     unit: Literal["mm"]
+
+
+class AssemblyDrive(StrictModel):
+    joint_id: str = Field(min_length=1, max_length=80)
+    speed: Finite = Field(ge=-1000, le=1000)
+    unit: Literal["rad/s", "m/s"]
+
+
+class AssemblyMotionArguments(StrictModel):
+    duration_s: Finite = Field(default=1, gt=0, le=10)
+    time_step_s: Finite = Field(default=0.001, gt=0, le=0.01)
+    sample_interval_s: Finite = Field(default=0.01, gt=0, le=10)
+    gravity_m_s2: Vector = (0, 0, -9.80665)
+    density_kg_m3: dict[str, Finite] = Field(min_length=2, max_length=16)
+    drives: list[AssemblyDrive] = Field(default_factory=list, max_length=15)
+    minimum_clearance_mm: Finite = Field(default=0, ge=0, le=1000)
+    unit: Literal["mm"]
+
+    @model_validator(mode="after")
+    def bounded_integer_sampling(self) -> Self:
+        step_count = self.duration_s / self.time_step_s
+        sample_stride = self.sample_interval_s / self.time_step_s
+        sample_count = self.duration_s / self.sample_interval_s
+        if (
+            not math.isclose(step_count, round(step_count), rel_tol=1e-9, abs_tol=1e-9)
+            or not math.isclose(sample_stride, round(sample_stride), rel_tol=1e-9, abs_tol=1e-9)
+            or not math.isclose(sample_count, round(sample_count), rel_tol=1e-9, abs_tol=1e-9)
+        ):
+            raise ValueError(
+                "Duration and sample interval must be integer multiples of the time step"
+            )
+        if round(step_count) > 20000 or round(sample_count) + 1 > 256:
+            raise ValueError("Motion is limited to 20000 solver steps and 256 collision samples")
+        if any(not 0 < density <= 1_000_000 for density in self.density_kg_m3.values()):
+            raise ValueError("Part densities must be between 0 and 1,000,000 kg/m³")
+        if len({drive.joint_id for drive in self.drives}) != len(self.drives):
+            raise ValueError("A joint can have at most one drive")
+        return self

@@ -12,7 +12,11 @@ from design_engine.analysis_contracts import (
     StructuralArguments,
     ThermalArguments,
 )
-from design_engine.assembly_contracts import ConfigureAssemblyArguments, DefineAssemblyArguments
+from design_engine.assembly_contracts import (
+    AssemblyMotionArguments,
+    ConfigureAssemblyArguments,
+    DefineAssemblyArguments,
+)
 from design_engine.cad_contracts import (
     CadChamferArguments,
     CadCircularArrayArguments,
@@ -456,6 +460,19 @@ OPERATIONS = {
         backend="opencascade",
         representation="cad_assembly",
         effect="read",
+    ),
+    ("inspection.assembly_motion", 1): OperationDefinition(
+        "inspection.assembly_motion",
+        1,
+        AssemblyMotionArguments,
+        backend="projectchrono/opencascade",
+        representation="assembly_motion_evidence",
+        effect="derive",
+        qualification_status="verified",
+        qualification_reason=(
+            "PyChrono 10.0.0 rigid-body dynamics with exact OpenCASCADE B-Rep collision checks "
+            "at every declared motion sample; between-sample continuous collision is not claimed"
+        ),
     ),
     ("assembly.define", 1): OperationDefinition(
         "assembly.define",

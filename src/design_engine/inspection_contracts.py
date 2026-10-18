@@ -136,6 +136,7 @@ class InspectionOperation(StrictModel):
     name: Literal[
         "inspection.cad_clearance",
         "inspection.assembly_interference",
+        "inspection.assembly_motion",
         "inspection.section",
         "inspection.snapshot",
         "inspection.result_snapshot",

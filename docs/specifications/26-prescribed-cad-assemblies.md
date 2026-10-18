@@ -1,13 +1,18 @@
 # 26 — Prescribed CAD assemblies
 
-Implementation contract v1. Adds explicit part frames, tree joints and absolute prescribed
-configurations through the existing registry. Uses OpenCASCADE transformations only;
-there is no new kinematic, constraint or dynamics solver.
+Implementation contract v2. Adds explicit part frames, tree joints, optional loop-closing
+joints and revision-pinned motion evidence through the existing registry. OpenCASCADE owns
+geometry and exact B-Rep queries; Project Chrono owns rigid-body constraints and dynamics.
+The application adds no geometry, kinematics or physics solver.
 
 `assembly.define` selects 2–16 distinct existing CAD objects, one root, named attachment
 frames per part and a connected directed tree of fixed, revolute, slider or ball joints.
-Each child has exactly one parent. Missing frames, duplicate IDs, loops, disconnected
-parts, incompatible representations and invalid limits fail before native work.
+Each child has exactly one tree parent. Optional `closure_joints` add native constraints
+between already placed parts, including links back to the root. Closure frames must meet
+within 1e-4 mm; revolute/slider axes must align within 1e-6 rad. Missing frames, duplicate
+IDs, disconnected tree parts, incompatible representations, invalid limits or unclosed
+initial poses fail before geometry publication. Loop edges do not replace the rooted
+placement tree: it supplies a deterministic initial pose for the native dynamics solver.
 
 Frames have a millimeter origin and axis-angle orientation in degrees, expressed in the
 coordinate system of the selected source STEP artifact. Joint motion is relative to the
@@ -33,19 +38,40 @@ replaces the assembly definition using the current selected geometry. CAD edits 
 invalidate a configured part cause `dependency_error` on subsequent configuration;
 re-define frames against the edited geometry rather than applying stale attachments.
 
-Current qualification is for CAD parts and open kinematic trees. Closed-loop solving,
-coupled dynamics, mesh/field part placement and continuous collision guarantees remain
-unsupported. `inspection.assembly_interference` checks every part pair (up to 120 pairs) at the
-pinned configuration with native CAD distance/intersection queries. An optional
-`minimum_clearance` in mm defaults to zero: touching is allowed, positive-volume
-interference is a failure. The result reports each pair and the overall pass/fail,
-source artifacts and explicit discrete-configuration coverage; no evidence artifact
-or design revision is needed. Stale assembly definitions reject this query.
-Separate configurations can also be inspected with exact CAD clearance against
-the resulting immutable revisions. Snapshots and the viewer show actual placed parts.
+`inspection.assembly_motion` derives immutable JSON evidence from the selected revision.
+It requires a positive density for each part (uniform per part), computes mass, center of
+mass and inertia through OpenCASCADE, converts geometry frames from millimeters to SI, then
+delegates constraints and time integration to PyChrono/Project Chrono 10.0.0. It supports
+gravity, constant revolute (`rad/s`) and slider (`m/s`) speed drives, and native fixed,
+revolute, slider and spherical constraints with declared joint limits. The root is fixed.
+Duration, solver time step and output/collision sample interval are explicit; duration is
+at most 10 s, the solver step at most 0.01 s, each run at most 20,000 solver steps and
+256 reported samples. The intervals must be exact integer multiples of the time step. The
+result includes sampled part transforms,
+per-joint and maximum constraint residuals, configured tolerances, solver/backend versions,
+and source revision/artifact identities. Density is expressed in kg/m³ and limited to a
+physical input range of greater than 0 through 1,000,000 kg/m³.
+
+At every reported motion sample, OpenCASCADE checks every part pair (up to 120 pairs) with
+exact B-Rep minimum-distance and Boolean-intersection queries. An optional
+`minimum_clearance_mm` defaults to zero: touching is allowed and positive-volume
+interference fails. Results include the first sampled interference time, maximum
+intersection volume, minimum clearance, checked times, and the number of pair/sample
+queries. Collision does not feed forces back into Chrono: this is a kinematic/dynamic
+clearance assessment, not contact dynamics. Checks are exact at the reported times only;
+collisions between samples and mathematical continuous-collision freedom are not claimed.
+Inspections create a revision-pinned trajectory JSON artifact without changing the design
+revision. Stale assembly definitions reject the inspection. `assembly.configure` continues
+to set absolute tree-joint positions; for a closed loop, the resulting pose is accepted only
+when all closure frames still meet.
 
 Acceptance: analytic fixtures verify all four joint types, nested parent transformations,
 root movement, attachment offsets, unit/limit rejection, independent reconfiguration
 without accumulated transforms, stale-part rejection, atomic failure and original source
-preservation. Exact interference inspection verifies an intentionally overlapping pose.
-All advertised transforms run through the locked real OpenCASCADE environment.
+preservation. A native four-bar fixture verifies loop closure, moving Chrono trajectories,
+constraint residual acceptance, intentional interference detection at every declared
+sample, revision provenance and artifact media type. All advertised transforms and motion
+run through locked real OpenCASCADE and Project Chrono environments. The qualified scope
+does not include collision response, torque-controlled drives, flexible-body dynamics,
+mesh/field part placement, collision detection between samples or continuous-collision
+guarantees.
