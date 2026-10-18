@@ -98,7 +98,29 @@ uv pip install --python .venv/bin/python --no-deps -e .
 npm ci --prefix viewer
 ```
 
-Start the API/MCP server and viewer in separate terminals:
+Start both the API/MCP server and viewer from the project folder:
+
+```sh
+./start.sh
+```
+
+Keep the terminal open and press **Ctrl+C** to stop both services. The launcher prints the
+viewer, MCP, and API documentation URLs. It checks dependencies and ports before starting;
+if either service exits, it stops the other. It never terminates an existing server or
+automatically installs dependencies. Native solvers and queued-analysis services retain
+their separate setup described below.
+
+If the default ports are occupied, stop the existing servers or choose another pair:
+
+```sh
+UGDE_API_PORT=8001 UGDE_VIEWER_PORT=5174 ./start.sh
+```
+
+The viewer proxy follows the selected backend port. An MCP client must use the corresponding
+MCP URL printed by the launcher. `UGDE_DATA_DIR` still controls project storage. The launcher
+resolves its own project folder, so it can also be invoked by absolute path.
+
+Alternatively, start the API/MCP server and viewer in separate terminals:
 
 ```sh
 .venv/bin/uvicorn design_engine.api.server:app --host 127.0.0.1 --port 8000
