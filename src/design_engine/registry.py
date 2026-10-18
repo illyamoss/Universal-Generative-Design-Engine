@@ -146,17 +146,24 @@ class OperationDefinition:
                     )
         if self.backend in {"gmsh", "calculix"}:
             qualification["qualified_scope"] = (
-                "C3D10 CAD structural analysis: oriented isotropic/orthotropic materials, bonded planar solid plies, native face pressure, isotropic plasticity, large deformation, implicit dynamics, frictionless same-material penalty contact and steady thermal expansion; fully prescribed support face"
+                "CAD structural analysis: oriented isotropic/orthotropic/general anisotropic elasticity, bonded planar solid plies, published Hashin composite damage, hyperelasticity/plasticity, native pressure and histories, large deformation, damped implicit/explicit dynamics, dissimilar frictional contact, thermal conductance and steady/transient thermal expansion; fully prescribed support face; model-specific evidence"
                 if self.name == "analysis.structural"
                 else "single CAD solid; tetra10 mesh or DC3D10 steady isotropic conduction"
             )
             if self.name == "analysis.structural":
                 qualification["material_load_contract"] = (
-                    "docs/specifications/31-engineering-materials-and-loads.md"
+                    "docs/specifications/32-engineering-materials-completion.md"
                 )
-                qualification["material_load_native_tests"] = "tests/test_engineering_materials.py"
+                qualification["material_load_native_tests"] = [
+                    "tests/test_engineering_materials.py",
+                    "tests/test_material_completion.py",
+                    "tests/test_composite_damage.py",
+                ]
+                qualification["composite_damage_image"] = (
+                    "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0-hashin1"
+                )
                 qualification["adequacy_limits"] = (
-                    "Contact, dynamic and large-deformation runs retain convergence but do not claim general conservation/solution adequacy; composite failure/delamination unsupported"
+                    "Contact, transient and large-deformation runs retain native convergence and requested refinement comparisons without a general conservation/solution-adequacy certificate; continuum Hashin damage does not imply discrete delamination cracks or fatigue"
                 )
             qualification["runtime"] = {
                 "image": "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0",

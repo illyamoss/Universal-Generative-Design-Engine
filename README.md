@@ -30,6 +30,7 @@ An MCP-controlled industrial engineering system for precision CAD, engineered me
 - [Managed STEP import and component reuse](docs/specifications/24-managed-step-import.md)
 - [Engineering inspection and snapshots](docs/specifications/25-engineering-inspection.md)
 - [Prescribed CAD assemblies](docs/specifications/26-prescribed-cad-assemblies.md)
+- [Engineering materials, loads and native qualification](docs/specifications/32-engineering-materials-completion.md)
 - [Reusable patterned-pocket operations](docs/recipes/patterned-pockets.json)
 - [Engineering standards](docs/engineering-standards.md)
 - [Agent instructions](AGENTS.md)

@@ -248,7 +248,7 @@ The shortest reliable prompt is one that leaves the engine free to design the no
 
 ## Engineering materials and loads
 
-Use `analysis.structural` with the explicit [material/load contract](specifications/31-engineering-materials-and-loads.md).
+Use `analysis.structural` with the explicit [material/load contract](specifications/32-engineering-materials-completion.md).
 For a carbon-fiber part, provide measured E1/E2/E3, nu12/nu13/nu23, G12/G13/G23,
 material axes and each ply's thickness/orientation. Never infer these from appearance or
 from the word “carbon.” Planar solid laminates stack along global Z and must cover the
@@ -256,7 +256,44 @@ part's complete thickness. Declare boundary face counts after ply partitioning.
 Use native `pressures` for actual surface pressure; `forces` denotes equally shared
 nodal force totals. Request `nonlinear` explicitly for plasticity, large deformation or
 contact. Declare contact body IDs, body-indexed regions and penalty stiffness. Dynamics
-needs density and an explicit physical time schedule. `thermal` adds steady conduction
+needs density and an explicit physical time schedule. `thermal` adds steady or transient conduction
 and expansion using a reference temperature. Inspect archived native increments and
 fields. Convergence alone does not establish composite strength, dynamic adequacy or
 contact accuracy; ask for independent case-specific evidence before accepting a design.
+
+### Engineering material and load requests
+
+Discover `analysis.structural` before constructing its payload. Choose measured properties
+and a named material law: isotropic/orthotropic/general anisotropic elasticity, isotropic
+plasticity, Neo-Hooke/Mooney–Rivlin hyperelasticity, or published `hashin_3d` progressive
+composite damage. Carbon damage needs actual directional strengths and fracture energies,
+not just a stress limit. State material axes and ply order; do not invent carbon constants.
+Planar solid plies are bonded. A reported continuum interlaminar damage field does not
+establish discrete crack propagation or fatigue life.
+
+For contact, identify both source bodies, face regions, per-body materials, normal penalty
+stiffness and, for friction, coefficient plus tangential stiffness. Separate preload from
+sliding with explicit boundary amplitudes. Request interface conductance for heat transfer.
+For dynamics declare density, physical time step, duration, implicit/explicit integration
+and damping. Explicit needs large deformation and a stable time step; mass scaling is
+rejected. For transient thermal deformation declare density and heat capacity as well as
+conductivity, expansion and reference temperature. Temperature amplitude factors multiply
+absolute Kelvin, not temperature rise. This thermal route is mechanically quasistatic.
+
+Use `nonlinear.duration_s` for static material viscosity and load histories. Amplitudes
+start at zero time and cover the whole step; individual displacement boundaries can have
+different histories. Declare `output_every_n_increments` and request
+`retain_increment_fields` for inspectable history fields. Time extrema cover retained native
+frames; refine sampling when peaks matter. Ask for mesh and time-step studies with explicit
+quantities/tolerances. Report convergence, numerical comparisons, model assumptions and
+solution adequacy separately. Never translate `not_evaluated` into an engineering pass.
+
+Example request in ordinary language:
+
+> Analyze this pinned four-ply carbon layup using the supplied measured orthotropic
+> properties, fiber/matrix/interlaminar strengths and fracture energies with the published
+> Hashin material. Record the chosen viscosity and test its sensitivity. Clamp the mounting
+> face, ramp the specified pressure for one second and unload for another second. Retain
+> increment fields, compare three declared meshes and report each damage mode, residual
+> reaction and displacement. Preserve native integration-point states; explain convergence
+> failures and unevaluated adequacy checks without changing the material or loads silently.

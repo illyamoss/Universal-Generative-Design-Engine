@@ -1,5 +1,7 @@
 # 31 — Engineering materials and loads
 
+Historical initial qualification. [32 — material and load completion](32-engineering-materials-completion.md) supersedes the capability restrictions below.
+
 Extends `analysis.structural` in the existing registry, HTTP/MCP and queued execution.
 Gmsh performs CAD partitioning and meshing; CalculiX 2.21 performs constitutive integration,
 contact, nonlinear equilibrium, implicit dynamics and temperature-displacement solving.

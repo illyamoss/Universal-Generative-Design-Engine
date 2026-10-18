@@ -131,6 +131,7 @@ jobs:
       - name: Build pinned native solver and broker runtimes
         run: |
           docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0 worker-envs/analysis
+          docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0-hashin1 worker-envs/analysis/composite
           docker pull redis:7.2@sha256:46f15cf64fdef63e483dcda99e74e3d51c017b1175547b6bb874152ee2391aad
       - name: Required real meshing, refinement/adequacy, reference physics and queued lifecycle
         env:
@@ -141,7 +142,7 @@ jobs:
           UGDE_REQUIRE_RENDER: '1'
           VTK_DEFAULT_OPENGL_WINDOW: vtkEGLRenderWindow
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: .venv/bin/pytest -q tests/test_analysis.py tests/test_analysis_jobs.py tests/test_optimization.py tests/test_engineering_materials.py
+        run: .venv/bin/pytest -q tests/test_analysis.py tests/test_analysis_jobs.py tests/test_optimization.py tests/test_engineering_materials.py tests/test_material_completion.py tests/test_composite_damage.py
 
   viewer:
     runs-on: ubuntu-latest

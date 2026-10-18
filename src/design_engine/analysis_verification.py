@@ -180,8 +180,22 @@ def assess_temporal_refinement(
         and schedule_consistent
         and definitions_consistent
     )
+    status = "pass" if stable and solved and consistent else "fail"
+    if (
+        stable
+        and consistent
+        and all(
+            report.get("residual_convergence") == "converged"
+            and report.get("conservation", {}).get("status") in {"pass", "not_evaluated"}
+            for report in reports
+        )
+        and any(
+            report.get("conservation", {}).get("status") == "not_evaluated" for report in reports
+        )
+    ):
+        status = "not_evaluated"
     return {
-        "status": "pass" if stable and solved and consistent else "fail",
+        "status": status,
         "input_and_runtime_consistent": consistent,
         "same_mesh": same_mesh,
         "same_physical_duration": same_duration,

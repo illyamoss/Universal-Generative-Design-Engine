@@ -4,7 +4,7 @@ Revision 0.6 · 2026-10-17 · Implementation specification; capabilities remain 
 
 Implementation follows [engineering standards](../engineering-standards.md); repository agents also follow [AGENTS.md](../../AGENTS.md).
 
-The current engineering material/load contract is [engineering materials and loads](31-engineering-materials-and-loads.md).
+The current engineering material/load contract is [engineering material and load completion](32-engineering-materials-completion.md).
 
 The current design exploration contract is [OpenMDAO design optimization](30-design-optimization.md).
 

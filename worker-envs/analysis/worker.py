@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -175,7 +176,24 @@ def write_inlet_profiles(mesh, arguments):
     }
 
 
+def declared_materials(arguments):
+    if arguments.get("laminate"):
+        return [ply["material"] for ply in arguments["laminate"]["plies"]] + arguments.get(
+            "contact_materials", []
+        )
+    return [arguments.get("material"), *arguments.get("contact_materials", [])]
+
+
+def uses_hashin(arguments):
+    return any(
+        material and material["kind"] == "hashin_3d" for material in declared_materials(arguments)
+    )
+
+
 def mesh_geometry(arguments, fluid=False):
+    explicit = (arguments.get("dynamics") or {}).get("integration") == "explicit"
+    linear = fluid or explicit
+    cell_type = "tetra" if linear else "tetra10"
     gmsh.initialize()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
@@ -220,7 +238,10 @@ def mesh_geometry(arguments, fluid=False):
                 orphan = [face for face in gmsh.model.getEntities(2) if face not in used]
                 gmsh.model.occ.remove(orphan, recursive=True)
                 gmsh.model.occ.synchronize()
-            source_bodies = [gmsh.model.getEntities(3)]
+            other_bodies = {entity for body in source_bodies[1:] for entity in body}
+            source_bodies[0] = [
+                entity for entity in gmsh.model.getEntities(3) if entity not in other_bodies
+            ]
             z = bottom
             for ply in laminate["plies"]:
                 tags = []
@@ -246,6 +267,9 @@ def mesh_geometry(arguments, fluid=False):
         gmsh.model.occ.synchronize()
         volume_tags = [tag for _, tag in volumes]
         gmsh.model.addPhysicalGroup(3, volume_tags, name="FLUID" if fluid else "BODY")
+        if arguments.get("contact_materials"):
+            for index, body in enumerate(source_bodies):
+                gmsh.model.addPhysicalGroup(3, [tag for _, tag in body], name=f"SOLID{index}")
         for index, tags in enumerate(layer_tags):
             gmsh.model.addPhysicalGroup(3, tags, name=f"PLY{index}")
         body_faces = [
@@ -366,12 +390,12 @@ def mesh_geometry(arguments, fluid=False):
             "Mesh.MeshSizeMin", size * wall_refinement["size_ratio"] if wall_refinement else size
         )
         gmsh.option.setNumber("Mesh.MeshSizeMax", size)
-        gmsh.option.setNumber("Mesh.ElementOrder", 1 if fluid else 2)
+        gmsh.option.setNumber("Mesh.ElementOrder", 1 if linear else 2)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1)
         gmsh.option.setNumber("Mesh.SaveGroupsOfNodes", 1)
         gmsh.model.mesh.generate(3)
         types, elements, _ = gmsh.model.mesh.getElements(3)
-        expected_element = 4 if fluid else 11
+        expected_element = 4 if linear else 11
         if list(types) != [expected_element]:
             raise ValueError(
                 "Only linear tetrahedra are qualified for SU2 flow"
@@ -379,6 +403,15 @@ def mesh_geometry(arguments, fluid=False):
                 else "Only quadratic tetrahedra are qualified"
             )
         count = len(elements[0])
+        volume_lengths = {}
+        if uses_hashin(arguments):
+            volumes_native = np.asarray(gmsh.model.mesh.getElementQualities(elements[0], "volume"))
+            if not np.isfinite(volumes_native).all() or np.any(volumes_native <= 0):
+                raise ValueError("Native material characteristic volumes must be positive")
+            volume_lengths = {
+                int(identity): float(length)
+                for identity, length in zip(elements[0], np.cbrt(volumes_native), strict=True)
+            }
         nodes, _, _ = gmsh.model.mesh.getNodes()
         if count > arguments.get("maximum_elements", 100000) or len(nodes) > arguments.get(
             "maximum_nodes", 250000
@@ -408,7 +441,7 @@ def mesh_geometry(arguments, fluid=False):
                 "maximum_nodes": arguments.get("maximum_nodes", 250000),
             },
             "element_count": count,
-            "element_type": "tetra4" if fluid else "tetra10",
+            "element_type": "tetra4" if linear else "tetra10",
             "minimum_quality": float(min(quality)),
             "minimum_jacobian_m3": float(min(determinant)),
             "unit": "m",
@@ -429,8 +462,26 @@ def mesh_geometry(arguments, fluid=False):
             region.pop("face_tags")
         Path("regions.json").write_text(json.dumps(metadata, indent=2))
         return mesh, metadata
+    if volume_lengths:
+        identities = []
+        reading = False
+        for line in Path("mesh_raw.inp").read_text().splitlines():
+            if line.startswith("*"):
+                reading = (
+                    line.upper().startswith("*ELEMENT")
+                    and ("C3D4" if linear else "C3D10") in line.upper()
+                )
+            elif reading and line.strip():
+                identities.append(int(line.split(",")[0]))
+        if len(identities) != count or len(set(identities)) != count:
+            raise ValueError("Native element-length identities differ from converted mesh")
+        Path("characteristic_lengths.dat").write_text(
+            str(count)
+            + "\n"
+            + "".join(f"{volume_lengths[identity]:.16g}\n" for identity in identities)
+        )
     raw = meshio.read("mesh_raw.inp")
-    cells = [cell for cell in raw.cells if cell.type == "tetra10"]
+    cells = [cell for cell in raw.cells if cell.type == cell_type]
     if sum(len(cell.data) for cell in cells) != count:
         raise ValueError("Library mesh conversion changed the volume element count")
     points = raw.points
@@ -443,8 +494,15 @@ def mesh_geometry(arguments, fluid=False):
         cell_sets[f"PLY{index}"] = [
             raw.cell_sets[f"PLY{index}"][i]
             for i, cell in enumerate(raw.cells)
-            if cell.type == "tetra10"
+            if cell.type == cell_type
         ]
+    if arguments.get("contact_materials"):
+        for index in range(len(source_bodies)):
+            cell_sets[f"SOLID{index}"] = [
+                raw.cell_sets[f"SOLID{index}"][i]
+                for i, cell in enumerate(raw.cells)
+                if cell.type == cell_type
+            ]
     mesh = meshio.Mesh(points, cells, point_sets=sets, cell_sets=cell_sets)
     meshio.write("mesh.inp", mesh, file_format="abaqus", float_fmt=".12e")
     field_mesh = meshio.Mesh(points, cells)
@@ -453,7 +511,14 @@ def mesh_geometry(arguments, fluid=False):
         for index in range(len(layer_tags)):
             for block, ids in enumerate(cell_sets[f"PLY{index}"]):
                 labels[block][ids] = index
-        if any(np.any(label < 0) for label in labels):
+        nonply = [np.zeros(len(cell.data), dtype=bool) for cell in cells]
+        if arguments.get("contact_materials"):
+            for body in range(1, len(source_bodies)):
+                for block, ids in enumerate(cell_sets[f"SOLID{body}"]):
+                    nonply[block][ids] = True
+        if any(
+            np.any((label < 0) & ~allowed) for label, allowed in zip(labels, nonply, strict=True)
+        ):
             raise ValueError("Laminate mesh has unassigned elements")
         field_mesh.cell_data["ply_index"] = labels
     for name, ids in sets.items():
@@ -487,6 +552,8 @@ def structural_faces(mesh, arguments):
     # Corner connectivity is common to meshio/CalculiX C3D10; verify all six face nodes.
     local_faces = ((0, 1, 2, 4, 5, 6), (0, 3, 1, 7, 8, 4), (1, 3, 2, 8, 9, 5), (2, 3, 0, 9, 7, 6))
     connectivity = np.concatenate([cell.data for cell in mesh.cells])
+    if connectivity.shape[1] == 4:
+        local_faces = tuple(face[:3] for face in local_faces)
     result = {}
     for name in needed:
         selected = np.zeros(len(mesh.points), dtype=bool)
@@ -507,29 +574,82 @@ def solve(mesh, arguments, structural):
     if not structural:
         deck = deck.replace("TYPE=C3D10", "TYPE=DC3D10")
     if structural:
-        materials = (
-            [ply["material"] for ply in arguments["laminate"]["plies"]]
-            if arguments.get("laminate")
-            else [arguments.get("material")]
-        )
+        materials = declared_materials(arguments)
         for index, material in enumerate(materials):
-            deck += f"\n*MATERIAL,NAME=MAT{index}\n"
+            is_hashin = material and material["kind"] == "hashin_3d"
+            material_name = (
+                (
+                    "ABAQUSNL"
+                    if (arguments.get("nonlinear") or {}).get("large_deformation")
+                    else "ABAQUS"
+                )
+                + f"HASHIN{index}"
+                if is_hashin
+                else f"MAT{index}"
+            )
+            deck += f"\n*MATERIAL,NAME={material_name}\n"
             if material is None:
                 deck += f"*ELASTIC\n{arguments['youngs_modulus_pa']},{arguments['poisson_ratio']}\n"
             else:
-                e = material["youngs_moduli_pa"]
-                nu = material["poisson_ratios"]
-                g = material["shear_moduli_pa"]
-                if material["kind"] == "isotropic":
-                    deck += f"*ELASTIC\n{e[0]},{nu[0]}\n"
-                else:
+                kind = material["kind"]
+                if kind == "hashin_3d":
+                    data = material["elastic"]
+                    constants = [
+                        *data["youngs_moduli_pa"],
+                        *data["shear_moduli_pa"],
+                        *data["poisson_ratios"],
+                        *material["strengths_pa"],
+                        *material["fracture_energies_j_m2"],
+                        material["viscosity_s"],
+                        material["maximum_damage"],
+                        *material["interaction_coefficients"],
+                        *material["residual_stress_fractions"],
+                        0,
+                    ]
+                    if len(constants) != 35:
+                        raise ValueError("Published Hashin material constant layout mismatch")
                     deck += (
-                        "*ELASTIC,TYPE=ENGINEERING CONSTANTS\n"
-                        + ",".join(map(str, [*e, *nu, *g[:2]]))
-                        + f"\n{g[2]}\n"
+                        "*USER MATERIAL,CONSTANTS=35\n"
+                        + "".join(
+                            ",".join(map(str, constants[start : start + 8])) + "\n"
+                            for start in range(0, 35, 8)
+                        )
+                        + "*DEPVAR\n51\n"
                     )
-                if material.get("density_kg_m3"):
-                    deck += f"*DENSITY\n{material['density_kg_m3']}\n"
+                elif kind == "anisotropic":
+                    matrix = material["stiffness_pa"]
+                    constants = [matrix[row][col] for col in range(6) for row in range(col + 1)]
+                    deck += "*ELASTIC,TYPE=ANISO\n" + "".join(
+                        ",".join(map(str, constants[start : start + 8])) + "\n"
+                        for start in range(0, 21, 8)
+                    )
+                elif kind in {"neo_hooke", "mooney_rivlin"}:
+                    constants = [material["c10_pa"]]
+                    if kind == "mooney_rivlin":
+                        constants.append(material["c01_pa"])
+                    constants.append(material["d1_inverse_pa"])
+                    deck += (
+                        "*HYPERELASTIC,"
+                        + ("NEO HOOKE" if kind == "neo_hooke" else "MOONEY-RIVLIN")
+                        + "\n"
+                        + ",".join(map(str, constants))
+                        + "\n"
+                    )
+                else:
+                    e = material["youngs_moduli_pa"]
+                    nu = material["poisson_ratios"]
+                    g = material["shear_moduli_pa"]
+                    if kind == "isotropic":
+                        deck += f"*ELASTIC\n{e[0]},{nu[0]}\n"
+                    else:
+                        deck += (
+                            "*ELASTIC,TYPE=ENGINEERING CONSTANTS\n"
+                            + ",".join(map(str, [*e, *nu, *g[:2]]))
+                            + f"\n{g[2]}\n"
+                        )
+                data = material["elastic"] if is_hashin else material
+                if data.get("density_kg_m3"):
+                    deck += f"*DENSITY\n{data['density_kg_m3']}\n"
                 if material.get("plastic_curve"):
                     deck += "*PLASTIC\n" + "".join(
                         f"{row['yield_stress_pa']},{row['plastic_strain']}\n"
@@ -538,16 +658,28 @@ def solve(mesh, arguments, structural):
             thermal = arguments.get("thermal")
             if thermal:
                 deck += f"*CONDUCTIVITY\n{thermal['conductivity_w_mk']}\n*EXPANSION,ZERO={thermal['reference_temperature_k']}\n{thermal['expansion_per_k']}\n"
+                if thermal.get("transient"):
+                    deck += f"*SPECIFIC HEAT\n{thermal['transient']['specific_heat_j_kgk']}\n"
             orientation = (
-                material["orientation"] if material else {"axis_1": [1, 0, 0], "axis_2": [0, 1, 0]}
+                (material["elastic"] if is_hashin else material)["orientation"]
+                if material
+                else {"axis_1": [1, 0, 0], "axis_2": [0, 1, 0]}
             )
             deck += (
                 f"*ORIENTATION,NAME=ORI{index}\n"
                 + ",".join(map(str, orientation["axis_1"] + orientation["axis_2"]))
                 + "\n"
             )
-            elset = f"PLY{index}" if arguments.get("laminate") else "BODY"
-            deck += f"*SOLID SECTION,ELSET={elset},MATERIAL=MAT{index},ORIENTATION=ORI{index}\n"
+            ply_count = len((arguments.get("laminate") or {}).get("plies", []))
+            if ply_count and index < ply_count:
+                elset = f"PLY{index}"
+            elif ply_count:
+                elset = f"SOLID{index - ply_count + 1}"
+            else:
+                elset = f"SOLID{index}" if arguments.get("contact_materials") else "BODY"
+            deck += (
+                f"*SOLID SECTION,ELSET={elset},MATERIAL={material_name},ORIENTATION=ORI{index}\n"
+            )
     else:
         deck += f"\n*MATERIAL,NAME=MATERIAL\n*CONDUCTIVITY\n{arguments['conductivity_w_mk']}\n*SOLID SECTION,ELSET=BODY,MATERIAL=MATERIAL\n"
     faces = structural_faces(mesh, arguments) if structural else {}
@@ -556,7 +688,13 @@ def solve(mesh, arguments, structural):
             f"{element},S{face}\n" for element, face in entries
         )
     for index, contact in enumerate(arguments.get("contacts", [])):
-        deck += f"*SURFACE INTERACTION,NAME=INTER{index}\n*SURFACE BEHAVIOR,PRESSURE-OVERCLOSURE=LINEAR\n{contact['stiffness_pa_m']}\n*CONTACT PAIR,INTERACTION=INTER{index},TYPE=SURFACE TO SURFACE\nSURF_{contact['slave_region']},SURF_{contact['master_region']}\n"
+        deck += f"*SURFACE INTERACTION,NAME=INTER{index}\n*SURFACE BEHAVIOR,PRESSURE-OVERCLOSURE=LINEAR\n{contact['stiffness_pa_m']}\n"
+        if contact.get("friction_coefficient", 0) > 0:
+            deck += f"*FRICTION\n{contact['friction_coefficient']},{contact['tangential_stiffness_pa_m']}\n"
+        if contact.get("conductance_w_m2k") is not None:
+            deck += f"*GAP CONDUCTANCE\n{contact['conductance_w_m2k']}\n"
+        formulation = "SURFACE TO SURFACE"
+        deck += f"*CONTACT PAIR,INTERACTION=INTER{index},TYPE={formulation}\nSURF_{contact['slave_region']},SURF_{contact['master_region']}\n"
     thermal = arguments.get("thermal") if structural else None
     dynamics = arguments.get("dynamics") if structural else None
     if thermal:
@@ -564,42 +702,99 @@ def solve(mesh, arguments, structural):
             f"*INITIAL CONDITIONS,TYPE=TEMPERATURE\nALLNODES,{thermal['reference_temperature_k']}\n"
         )
     if dynamics:
+        deck += f"*DAMPING,ALPHA={dynamics.get('rayleigh_alpha_per_s', 0)},BETA={dynamics.get('rayleigh_beta_s', 0)}\n"
         deck += "*INITIAL CONDITIONS,TYPE=VELOCITY\n"
         for component, value in enumerate(dynamics["initial_velocity_m_s"], 1):
             deck += f"ALLNODES,{component},{value}\n"
+    amplitude = arguments.get("load_amplitude")
+    if amplitude:
+        deck += "*AMPLITUDE,NAME=FORCEAMP,TIME=TOTAL TIME\n" + "".join(
+            f"{time},{factor}\n" for time, factor in amplitude["points"]
+        )
+    displacement_amplitude = arguments.get("displacement_amplitude")
+    if displacement_amplitude:
+        deck += "*AMPLITUDE,NAME=DISPAMP,TIME=TOTAL TIME\n" + "".join(
+            f"{time},{factor}\n" for time, factor in displacement_amplitude["points"]
+        )
     prescriptions = {}
+    prescription_amplitudes = {}
+    boundary_amplitudes = {}
     if structural:
         for boundary in arguments["displacements"]:
+            points = (boundary.get("amplitude") or {}).get("points")
+            key = json.dumps(points) if points else None
+            if key is not None and key not in boundary_amplitudes:
+                name = f"BNDAMP{len(boundary_amplitudes)}"
+                boundary_amplitudes[key] = name
+                deck += f"*AMPLITUDE,NAME={name},TIME=TOTAL TIME\n" + "".join(
+                    f"{time},{factor}\n" for time, factor in points
+                )
+            amplitude_name = boundary_amplitudes.get(
+                key, "DISPAMP" if displacement_amplitude else None
+            )
             for node in mesh.point_sets[boundary["region"]] + 1:
                 for dof, value in enumerate(boundary["values_mm"], 1):
                     if value is not None:
+                        identity = (int(node), dof)
+                        if (
+                            value != 0
+                            and identity in prescription_amplitudes
+                            and prescription_amplitudes[identity] != amplitude_name
+                        ):
+                            raise ValueError("Conflicting displacement histories on a shared node")
                         prescribe(prescriptions, node, dof, value * 0.001)
-    else:
-        for boundary in arguments["temperatures"]:
-            for node in mesh.point_sets[boundary["region"]] + 1:
-                prescribe(prescriptions, node, 11, boundary["value_k"])
-    if thermal:
-        for boundary in thermal["temperatures"]:
-            for node in mesh.point_sets[boundary["region"]] + 1:
-                prescribe(prescriptions, node, 11, boundary["value_k"])
+                        prescription_amplitudes[identity] = amplitude_name if value != 0 else None
+    temperature_boundaries = (
+        (thermal["temperatures"] if thermal else []) if structural else arguments["temperatures"]
+    )
+    for boundary in temperature_boundaries:
+        points = (boundary.get("amplitude") or {}).get("points")
+        key = json.dumps(points) if points else None
+        if key is not None and key not in boundary_amplitudes:
+            name = f"TEMPAMP{len(boundary_amplitudes)}"
+            boundary_amplitudes[key] = name
+            deck += f"*AMPLITUDE,NAME={name},TIME=TOTAL TIME\n" + "".join(
+                f"{time},{factor}\n" for time, factor in points
+            )
+        name = boundary_amplitudes.get(key)
+        for node in mesh.point_sets[boundary["region"]] + 1:
+            identity = (int(node), 11)
+            if identity in prescription_amplitudes and prescription_amplitudes[identity] != name:
+                raise ValueError("Conflicting temperature histories on a shared node")
+            prescribe(prescriptions, node, 11, boundary["value_k"])
+            prescription_amplitudes[identity] = name
     nonlinear = arguments.get("nonlinear") if structural else None
+    thermal_transient = thermal.get("transient") if thermal else None
+    schedule = dynamics or thermal_transient
     if structural:
         step = "*STEP" + (",NLGEOM" if nonlinear and nonlinear["large_deformation"] else "")
         if nonlinear:
             step += f",INC={nonlinear['maximum_increments']}"
-        elif dynamics:
-            step += f",INC={dynamics['time_steps']}"
+        elif schedule:
+            step += f",INC={schedule['time_steps']}"
         deck += step + "\n"
         if dynamics:
-            deck += f"*DYNAMIC,DIRECT\n{dynamics['time_step_s']},{dynamics['time_step_s'] * dynamics['time_steps']}\n"
+            mode = (
+                ",EXPLICIT=2"
+                if dynamics.get("integration") == "explicit"
+                else f",ALPHA={dynamics.get('hht_alpha', -0.05)}"
+            )
+            deck += f"*DYNAMIC,DIRECT{mode}\n{dynamics['time_step_s']},{dynamics['time_step_s'] * dynamics['time_steps']}\n"
+        elif thermal_transient:
+            deck += f"*COUPLED TEMPERATURE-DISPLACEMENT,DIRECT\n{thermal_transient['time_step_s']},{thermal_transient['time_step_s'] * thermal_transient['time_steps']}\n"
         else:
             deck += "*COUPLED TEMPERATURE-DISPLACEMENT,STEADY STATE\n" if thermal else "*STATIC\n"
             if nonlinear:
-                deck += f"{nonlinear['initial_increment']},1.,{nonlinear['minimum_increment']},{nonlinear['maximum_increment']}\n"
+                duration = nonlinear.get("duration_s", 1)
+                deck += f"{nonlinear['initial_increment'] * duration},{duration},{nonlinear['minimum_increment'] * duration},{nonlinear['maximum_increment'] * duration}\n"
     else:
         deck += "*STEP\n*HEAT TRANSFER,STEADY STATE\n"
-    deck += "*BOUNDARY\n"
+    if arguments.get("contacts"):
+        # Never let the native contact cutback strategy soften the requested physical law.
+        deck += "*CONTROLS,PARAMETERS=CONTACT\n0.001,0,1,60\n"
     for (node, dof), value in sorted(prescriptions.items()):
+        name = prescription_amplitudes.get((node, dof))
+        deck += "*BOUNDARY" + (f",AMPLITUDE={name}" if name else "") + "\n"
         deck += f"{node},{dof},{dof},{value:.16g}\n"
     loads = {}
     for load in arguments["forces" if structural else "heat_loads"]:
@@ -611,16 +806,20 @@ def solve(mesh, arguments, structural):
                 key = (int(node), dof)
                 loads[key] = loads.get(key, 0) + value / len(selected)
     if loads:
-        deck += "*CLOAD\n" if structural else "*CFLUX\n"
+        deck += (
+            ("*CLOAD" + (",AMPLITUDE=FORCEAMP" if amplitude else "") + "\n")
+            if structural
+            else "*CFLUX\n"
+        )
         for (node, dof), value in sorted(loads.items()):
             deck += f"{node},{dof},{value:.16g}\n"
     if thermal and thermal["heat_loads"]:
-        deck += "*CFLUX\n"
+        deck += "*CFLUX" + (",AMPLITUDE=FORCEAMP" if amplitude else "") + "\n"
         for load in thermal["heat_loads"]:
             selected = mesh.point_sets[load["region"]] + 1
             deck += "".join(f"{node},11,{load['total_w'] / len(selected)}\n" for node in selected)
     if structural and arguments.get("pressures"):
-        deck += "*DLOAD\n"
+        deck += "*DLOAD" + (",AMPLITUDE=FORCEAMP" if amplitude else "") + "\n"
         for load in arguments["pressures"]:
             deck += "".join(
                 f"{element},P{face},{load['pressure_pa']}\n"
@@ -628,11 +827,12 @@ def solve(mesh, arguments, structural):
             )
     plastic = structural and any(m and m.get("plastic_curve") for m in materials)
     deck += (
-        "*NODE FILE,FREQUENCY=1\nU,RF"
+        f"*NODE FILE,FREQUENCY={arguments.get('output_every_n_increments', 1)}\nU,RF"
         + (",NT,RFL" if thermal else "")
         + "\n*EL FILE\nS,E"
         + (",HFL" if thermal else "")
         + (",PEEQ" if plastic else "")
+        + (",SDV" if uses_hashin(arguments) else "")
         + "\n"
         if structural
         else "*NODE FILE\nNT,RFL\n*EL FILE\nHFL\n"
@@ -640,7 +840,11 @@ def solve(mesh, arguments, structural):
     deck += (
         "*NODE PRINT,NSET=ALLNODES\nU,RF\n" if structural else "*NODE PRINT,NSET=ALLNODES\nNT,RFL\n"
     )
-    deck += "*EL PRINT,ELSET=BODY\nS,E\n" if structural else "*EL PRINT,ELSET=BODY\nHFL\n"
+    deck += (
+        ("*EL PRINT,ELSET=BODY\nS,E" + (",SDV" if uses_hashin(arguments) else "") + "\n")
+        if structural
+        else "*EL PRINT,ELSET=BODY\nHFL\n"
+    )
     deck += "*END STEP\n"
     Path("analysis.inp").write_text(deck)
     try:
@@ -656,6 +860,23 @@ def solve(mesh, arguments, structural):
 
     log = process.stdout + "\n" + process.stderr
     Path("solver.log").write_text(log)
+    if (
+        dynamics
+        and dynamics.get("integration") == "explicit"
+        and re.search(r"In total\s+[1-9]\d* elements were scaled", log)
+    ):
+        raise ValueError(
+            "Native explicit integration scaled element masses; reduce the declared time step"
+        )
+    if arguments.get("contacts") and any(
+        int(factor) != 1
+        for factor in re.findall(
+            r"reducing the constant stiffnesses by a factor of\s+(\d+)", log.lower()
+        )
+    ):
+        raise ValueError(
+            "Native contact attempted to soften the declared stiffness; result rejected"
+        )
     if process.returncode != 0 or "Job finished" not in log or "*ERROR" in log.upper():
         raise ValueError("CalculiX did not complete a valid solution; inspect solver.log")
     increments = []
@@ -670,16 +891,57 @@ def solve(mesh, arguments, structural):
                     "increment_size": float(row[6]),
                 }
             )
-    expected_time = dynamics["time_step_s"] * dynamics["time_steps"] if dynamics else 1.0
+    if dynamics and dynamics.get("integration") == "explicit":
+        # Native explicit CCX omits STA rows; validate its selected fixed step and retained FRD times.
+        selected = re.search(r"SELECTED time increment[^:]*:\s*([0-9.Ee+-]+)", log)
+        if selected is None or not math.isclose(
+            float(selected[1]), dynamics["time_step_s"], rel_tol=1e-6
+        ):
+            raise ValueError("Explicit solver changed the requested fixed time step")
+        times = sorted(
+            {
+                float(line.split()[2])
+                for line in Path("analysis.frd").read_text().splitlines()
+                if line.lstrip().startswith("100CL")
+            }
+        )
+        frequency = arguments.get("output_every_n_increments", 1)
+        expected_indices = list(range(frequency, dynamics["time_steps"] + 1, frequency))
+        if not expected_indices or expected_indices[-1] != dynamics["time_steps"]:
+            expected_indices.append(dynamics["time_steps"])
+        if len(times) != len(expected_indices) or any(
+            not math.isclose(time, index * dynamics["time_step_s"], rel_tol=1e-5)
+            for time, index in zip(times, expected_indices, strict=True)
+        ):
+            raise ValueError("Explicit native output times differ from the requested schedule")
+        increments = [
+            {
+                "increment": index,
+                "time": time,
+                "step_time": time,
+                "increment_size": dynamics["time_step_s"],
+                "source": "native retained FRD time; fixed step verified",
+            }
+            for time, index in zip(times, expected_indices, strict=True)
+        ]
+    expected_time = (
+        schedule["time_step_s"] * schedule["time_steps"]
+        if schedule
+        else (nonlinear.get("duration_s", 1) if nonlinear else 1.0)
+    )
     if not increments or not math.isclose(
         increments[-1]["time"], expected_time, rel_tol=1e-6, abs_tol=0
     ):
         raise ValueError("CalculiX did not complete the requested duration/load step")
-    if dynamics and (
-        len(increments) != dynamics["time_steps"]
-        or any(
-            not math.isclose(row["time"], (index + 1) * dynamics["time_step_s"], rel_tol=1e-6)
-            for index, row in enumerate(increments)
+    if (
+        schedule
+        and not (dynamics and dynamics.get("integration") == "explicit")
+        and (
+            len(increments) != schedule["time_steps"]
+            or any(
+                not math.isclose(row["time"], (index + 1) * schedule["time_step_s"], rel_tol=1e-6)
+                for index, row in enumerate(increments)
+            )
         )
     ):
         raise ValueError(
@@ -1307,14 +1569,17 @@ def solve_fluid_adjoint(arguments, adjoint_arguments):
     return result
 
 
-def read_frd(path, count):
+def read_frd(path, count, frames=None):
     """Decode ASCII FRD records; recovery/averaging is performed by CalculiX itself."""
     fields = {}
     component_names = {}
     names = []
     name = None
     rows = {}
+    frame_time = None
     for line in path.read_text().splitlines():
+        if line.lstrip().startswith("100CL"):
+            frame_time = float(line.split()[2])
         code = line[:3]
         if code == " -4":
             name = line.split()[1]
@@ -1330,7 +1595,13 @@ def read_frd(path, count):
                 if line[start : start + 12].strip()
             ]
         elif code == " -2" and name:
-            raise ValueError("Unexpected FRD continuation in qualified field format")
+            if not rows:
+                raise ValueError("FRD continuation has no preceding node")
+            rows[identity].extend(
+                float(line[start : start + 12])
+                for start in range(13, len(line), 12)
+                if line[start : start + 12].strip()
+            )
         elif code == " -3" and name:
             if set(rows) != set(range(1, count + 1)):
                 raise ValueError("FRD field node coverage differs from the solver mesh")
@@ -1340,6 +1611,10 @@ def read_frd(path, count):
             if len(names) < data.shape[1]:
                 raise ValueError("FRD field is missing component descriptors")
             fields[name] = data
+            if frames is not None:
+                if frame_time is None or not math.isfinite(frame_time):
+                    raise ValueError("FRD field is missing a valid native time identity")
+                frames.setdefault(frame_time, {})[name] = data
             component_names[name] = names[: data.shape[1]]
             name = None
     return fields, component_names
@@ -1397,11 +1672,52 @@ def main():
                 result.update(solve_fluid(arguments))
         elif operation_name != "mesh.generate":
             result["calculix_version"] = "2.21"
+            if uses_hashin(arguments):
+                origin = json.loads(Path("/opt/hashin/origin.json").read_text())
+                if (
+                    origin["commit"] != "a374298d4cc44f2c49b9e2c21a09c05f8721e488"
+                    or origin["source_sha256"]
+                    != "04d3373ba829b17d55d95d8c463db1f16fd24dc25e9a4759fd9dd944193617c4"
+                    or hashlib.sha256(
+                        Path("/opt/hashin/umat_hashin3D_f90.f90").read_bytes()
+                    ).hexdigest()
+                    != origin["source_sha256"]
+                ):
+                    raise ValueError("Composite material library differs from its pinned source")
+                result["composite_material_library"] = origin
             stage = "solving"
             structural = operation_name == "analysis.structural"
             prescriptions, loads = solve(mesh, request["arguments"], structural)
             stage = "parsing"
-            fields, component_names = read_frd(Path("analysis.frd"), len(mesh.points))
+            verification = arguments.get("verification") or {}
+            capture = arguments.get("retain_increment_fields") or any(
+                q.get("time_reduction", "final") != "final"
+                for q in verification.get("quantities", [])
+            )
+            frames = {} if capture else None
+            fields, component_names = read_frd(Path("analysis.frd"), len(mesh.points), frames)
+            if uses_hashin(arguments):
+                if "SDV" not in fields or fields["SDV"].shape[1] != 51:
+                    raise ValueError("Published composite model did not return all state variables")
+                names = [
+                    "FIBER_TENSION",
+                    "FIBER_COMPRESSION",
+                    "MATRIX_TENSION",
+                    "MATRIX_COMPRESSION",
+                    "INTERLAMINAR_TENSION",
+                    "INTERLAMINAR_COMPRESSION",
+                ]
+                state = fields.pop("SDV")
+                component_names.pop("SDV")
+                for column, name in enumerate(names):
+                    fields["DAMAGE_" + name] = state[:, column : column + 1]
+                    component_names["DAMAGE_" + name] = [name]
+                for frame in (frames or {}).values():
+                    if "SDV" not in frame or frame["SDV"].shape[1] != 51:
+                        raise ValueError("Composite history has incomplete state variables")
+                    state = frame.pop("SDV")
+                    for column, name in enumerate(names):
+                        frame["DAMAGE_" + name] = state[:, column : column + 1]
             required = {"DISP", "STRESS", "FORC"} if structural else {"NDTEMP", "FLUX"}
             if not required <= fields.keys():
                 raise ValueError(
@@ -1419,6 +1735,9 @@ def main():
                 "PE": "1",
                 "PEEQ": "1",
             }
+            for name in fields:
+                if name.startswith("DAMAGE_"):
+                    units[name] = "1"
             output = meshio.Mesh(mesh.points, mesh.cells, point_data=fields)
             meshio.write("results.vtu", output)
             summary = {
@@ -1445,18 +1764,26 @@ def main():
                 solver_completion="completed",
                 convergence="converged",
                 convergence_method="CalculiX completed every requested step/increment without solver errors",
-                mechanical_regime="transient" if arguments.get("dynamics") else "static",
+                mechanical_regime="transient"
+                if arguments.get("dynamics") or (arguments.get("thermal") or {}).get("transient")
+                else "static",
                 constitutive_model="explicit ply materials"
                 if arguments.get("laminate")
                 else (arguments.get("material") or {}).get("kind", "isotropic"),
                 nonlinear=arguments.get("nonlinear"),
                 increments=json.loads(Path("increments.json").read_text()),
-                time_unit="s" if arguments.get("dynamics") else "load_factor",
+                time_unit="s"
+                if arguments.get("nonlinear")
+                or arguments.get("dynamics")
+                or (arguments.get("thermal") or {}).get("transient")
+                else "load_factor",
                 laminate=arguments.get("laminate"),
-                contact_model="frictionless surface-to-surface linear penalty"
+                contact_model="native surface-to-surface normal penalty and declared Coulomb friction"
                 if arguments.get("contacts")
                 else None,
-                thermal_coupling="steady coupled temperature-displacement"
+                thermal_coupling="transient coupled temperature-displacement"
+                if (arguments.get("thermal") or {}).get("transient")
+                else "steady coupled temperature-displacement"
                 if arguments.get("thermal")
                 else None,
                 fields=summary,
@@ -1487,10 +1814,16 @@ def main():
                     raise ValueError("Coupled solve missing native temperature/heat-flow fields")
                 heat_balance = balance_evidence(fields["RFL"], "W", verification)
                 result["conservation"]["heat_balance"] = heat_balance
+                if arguments["thermal"].get("transient"):
+                    heat_balance["status"] = "not_evaluated"
+                    heat_balance["reason"] = (
+                        "Transient heat balance requires native stored-energy evidence"
+                    )
                 if heat_balance["status"] == "fail":
                     result["conservation"]["status"] = "fail"
             if structural and (
                 arguments.get("dynamics")
+                or (arguments.get("thermal") or {}).get("transient")
                 or arguments.get("contacts")
                 or (arguments.get("nonlinear") or {}).get("large_deformation")
             ):
@@ -1498,7 +1831,56 @@ def main():
                 result["conservation"]["reason"] = (
                     "Static reference-coordinate nodal sums do not certify inertia/contact/deformed-configuration equilibrium"
                 )
-            result.update(quantity_evidence(fields, summary, verification))
+            temporal_values = {}
+            sample_times = sorted(frames or {})
+            history = []
+            for index, time in enumerate(sample_times):
+                frame = frames[time]
+                if not required <= frame.keys():
+                    raise ValueError("Native field history has incomplete node/field coverage")
+                if arguments.get("retain_increment_fields"):
+                    Path("increments").mkdir(exist_ok=True)
+                    artifact = f"increments/frame_{index:05}.vtu"
+                    meshio.write(artifact, meshio.Mesh(mesh.points, mesh.cells, point_data=frame))
+                    history.append({"time": time, "artifact": artifact})
+                for definition in verification.get("quantities", []):
+                    reduction = definition.get("time_reduction", "final")
+                    if reduction == "final":
+                        continue
+                    value = quantity_value(frame, summary, definition)
+                    previous = temporal_values.get(definition["name"])
+                    if previous is None or (
+                        value > previous[0] if reduction == "maximum" else value < previous[0]
+                    ):
+                        temporal_values[definition["name"]] = (value, index)
+            result.update(
+                quantity_evidence(
+                    fields, summary, verification, temporal_values, len(sample_times) or 1
+                )
+            )
+            if sample_times:
+                for name, quantity in result["quantities"].items():
+                    index = (
+                        temporal_values[name][1]
+                        if name in temporal_values
+                        else len(sample_times) - 1
+                    )
+                    quantity.update(
+                        native_time=sample_times[index],
+                        time_unit=result["time_unit"],
+                        retained_time_samples=len(sample_times),
+                        time_scope="explicitly retained native increments",
+                    )
+            result["increment_field_history"] = history
+            if result["mechanical_regime"] == "transient":
+                result["physical_time_s"] = result["increments"][-1]["time"]
+                result["time_steps_completed"] = (
+                    arguments["dynamics"]["time_steps"]
+                    if (arguments.get("dynamics") or {}).get("integration") == "explicit"
+                    else len(result["increments"])
+                )
+                result["residual_convergence"] = "converged"
+
         else:
             result["solver_completion"] = "not_run"
         manifest = {
@@ -1520,7 +1902,20 @@ def main():
             ).hexdigest()
         else:
             manifest["calculix"] = "2.21"
+            executable = shutil.which("ccx")
+            if executable is None:
+                raise ValueError("CalculiX executable disappeared during analysis")
+            manifest["calculix_executable_sha256"] = hashlib.sha256(
+                Path(executable).read_bytes()
+            ).hexdigest()
             manifest["solver_version_output"] = version.stdout.strip()
+        if uses_hashin(arguments):
+            manifest["hashin_bridge_sha256"] = hashlib.sha256(
+                Path("/opt/hashin/umat_bridge.f90").read_bytes()
+            ).hexdigest()
+            manifest["hashin_origin_sha256"] = hashlib.sha256(
+                Path("/opt/hashin/origin.json").read_bytes()
+            ).hexdigest()
         manifest["worker_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         os_packages = Path("/opt/os-packages.txt").read_text()
         Path("os-packages.txt").write_text(os_packages)

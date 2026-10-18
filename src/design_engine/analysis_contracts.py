@@ -3,6 +3,7 @@
 import math
 from typing import Annotated, Literal, Self
 
+import numpy as np
 from pydantic import Field, model_validator
 
 from design_engine.contracts import StrictModel
@@ -10,6 +11,7 @@ from design_engine.contracts import StrictModel
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 Nonnegative = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+ResidualFraction = Annotated[float, Field(ge=0, lt=1, allow_inf_nan=False)]
 RegionName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,39}$")]
 BalanceUnit = Literal["N", "N·m", "W", "kg/s"]
 
@@ -78,18 +80,27 @@ class AnalysisVerification(StrictModel):
 
 
 def validate_refinement(
-    size: float, verification: AnalysisVerification | None, *, transient: bool = False
+    size: float,
+    verification: AnalysisVerification | None,
+    *,
+    transient: bool = False,
+    history: bool = False,
 ) -> None:
     if verification and verification.mesh_sizes_mm and verification.mesh_sizes_mm[0] != size:
         raise ValueError("First refinement mesh size must equal size_mm")
     if verification and verification.time_step_refinement_factors and not transient:
-        raise ValueError("Time-step refinement requires transient fluid analysis")
+        raise ValueError(
+            "Time-step refinement requires transient fluid analysis or a structural transient schedule"
+        )
     if (
         not transient
+        and not history
         and verification
         and any(quantity.time_reduction != "final" for quantity in verification.quantities)
     ):
-        raise ValueError("Time reductions require transient fluid analysis")
+        raise ValueError(
+            "Time reductions require transient fluid analysis or a structural increment history"
+        )
 
 
 class BoundaryRegion(StrictModel):
@@ -127,9 +138,22 @@ class MeshArguments(MeshSettings):
         return self
 
 
+class LoadAmplitude(StrictModel):
+    points: list[tuple[Nonnegative, Finite]] = Field(min_length=2, max_length=10000)
+
+    @model_validator(mode="after")
+    def ordered_times(self) -> Self:
+        if self.points[0][0] != 0 or any(
+            b[0] <= a[0] for a, b in zip(self.points, self.points[1:], strict=False)
+        ):
+            raise ValueError("Amplitude times must strictly increase from zero")
+        return self
+
+
 class Displacement(StrictModel):
     region: RegionName
     values_mm: tuple[Finite | None, Finite | None, Finite | None]
+    amplitude: LoadAmplitude | None = None
 
     @model_validator(mode="after")
     def prescribed_component(self) -> Self:
@@ -204,9 +228,87 @@ class EngineeringMaterial(StrictModel):
         return self
 
 
+class GeneralElasticMaterial(StrictModel):
+    kind: Literal["anisotropic"]
+    stiffness_pa: tuple[tuple[Finite, Finite, Finite, Finite, Finite, Finite], ...] = Field(
+        min_length=6, max_length=6
+    )
+    orientation: MaterialOrientation = Field(default_factory=MaterialOrientation)
+    density_kg_m3: Positive | None = None
+
+    @model_validator(mode="after")
+    def positive_definite(self) -> Self:
+        matrix = np.asarray(self.stiffness_pa)
+        scale = float(np.max(np.abs(matrix)))
+        if scale == 0 or not np.allclose(matrix, matrix.T, rtol=0, atol=scale * 1e-12):
+            raise ValueError("Anisotropic stiffness must be symmetric")
+        try:
+            np.linalg.cholesky(matrix / scale)
+        except np.linalg.LinAlgError as exc:
+            raise ValueError("Anisotropic stiffness must be positive definite") from exc
+        return self
+
+
+class HyperelasticMaterial(StrictModel):
+    kind: Literal["neo_hooke", "mooney_rivlin"]
+    c10_pa: Positive
+    c01_pa: Nonnegative = 0
+    d1_inverse_pa: Positive
+    orientation: MaterialOrientation = Field(default_factory=MaterialOrientation)
+    density_kg_m3: Positive | None = None
+
+    @model_validator(mode="after")
+    def model_constants(self) -> Self:
+        if self.kind == "neo_hooke" and self.c01_pa != 0:
+            raise ValueError("Neo-Hooke does not use C01")
+        return self
+
+
+class HashinDamageMaterial(StrictModel):
+    kind: Literal["hashin_3d"]
+    elastic: EngineeringMaterial
+    strengths_pa: tuple[
+        Positive, Positive, Positive, Positive, Positive, Positive, Positive, Positive, Positive
+    ]
+    fracture_energies_j_m2: tuple[Positive, Positive, Positive, Positive, Positive, Positive]
+    viscosity_s: Nonnegative = 0
+    maximum_damage: float = Field(default=0.99, gt=0, lt=1, allow_inf_nan=False)
+    interaction_coefficients: tuple[Nonnegative, Nonnegative] = (1, 1)
+    residual_stress_fractions: tuple[
+        ResidualFraction,
+        ResidualFraction,
+        ResidualFraction,
+        ResidualFraction,
+        ResidualFraction,
+        ResidualFraction,
+    ] = (0, 0, 0, 0, 0, 0)
+
+    @property
+    def orientation(self) -> MaterialOrientation:
+        return self.elastic.orientation
+
+    @property
+    def density_kg_m3(self) -> float | None:
+        return self.elastic.density_kg_m3
+
+    @model_validator(mode="after")
+    def elastic_definition(self) -> Self:
+        if self.elastic.kind != "orthotropic" or self.elastic.plastic_curve:
+            raise ValueError(
+                "Hashin damage requires orthotropic elasticity without isotropic plasticity"
+            )
+        return self
+
+
+MaterialModel = Annotated[
+    EngineeringMaterial | GeneralElasticMaterial | HyperelasticMaterial | HashinDamageMaterial,
+    Field(discriminator="kind"),
+]
+
+
 class LaminatePly(StrictModel):
     thickness_mm: Positive
-    material: EngineeringMaterial
+    material: MaterialModel
 
 
 class SolidLaminate(StrictModel):
@@ -226,6 +328,7 @@ class PressureLoad(StrictModel):
 
 
 class NonlinearStep(StrictModel):
+    duration_s: Positive = 1.0
     large_deformation: bool = False
     initial_increment: float = Field(default=0.1, gt=0, le=1, allow_inf_nan=False)
     minimum_increment: float = Field(default=1e-6, gt=0, le=1, allow_inf_nan=False)
@@ -243,9 +346,15 @@ class MechanicalDynamics(StrictModel):
     time_step_s: Positive
     time_steps: int = Field(ge=1, le=10000)
     initial_velocity_m_s: tuple[Finite, Finite, Finite] = (0, 0, 0)
+    integration: Literal["implicit", "explicit"] = "implicit"
+    rayleigh_alpha_per_s: Nonnegative = 0
+    rayleigh_beta_s: Nonnegative = 0
+    hht_alpha: float = Field(default=-0.05, ge=-1 / 3, le=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def finite_duration(self) -> Self:
+        if self.integration == "explicit" and self.rayleigh_beta_s != 0:
+            raise ValueError("Explicit dynamics supports only mass-proportional Rayleigh damping")
         if not math.isfinite(self.time_step_s * self.time_steps):
             raise ValueError("Dynamic duration must be finite")
         return self
@@ -255,11 +364,39 @@ class ContactPair(StrictModel):
     slave_region: RegionName
     master_region: RegionName
     stiffness_pa_m: Positive
+    friction_coefficient: Nonnegative = 0
+    tangential_stiffness_pa_m: Positive | None = None
+    conductance_w_m2k: Positive | None = None
+
+    @model_validator(mode="after")
+    def tangential_law(self) -> Self:
+        if self.friction_coefficient > 0 and self.tangential_stiffness_pa_m is None:
+            raise ValueError("Friction requires an explicit tangential stiffness")
+        return self
+
+
+class ThermalTransient(StrictModel):
+    time_step_s: Positive
+    time_steps: int = Field(ge=1, le=10000)
+    specific_heat_j_kgk: Positive
+
+    @model_validator(mode="after")
+    def finite_duration(self) -> Self:
+        if not math.isfinite(self.time_step_s * self.time_steps):
+            raise ValueError("Thermal duration must be finite")
+        return self
 
 
 class Temperature(StrictModel):
     region: RegionName
     value_k: Positive
+    amplitude: LoadAmplitude | None = None
+
+    @model_validator(mode="after")
+    def absolute_temperature_history(self) -> Self:
+        if self.amplitude and any(factor <= 0 for _, factor in self.amplitude.points):
+            raise ValueError("Absolute temperature amplitudes must remain positive")
+        return self
 
 
 class NodalHeat(StrictModel):
@@ -273,13 +410,14 @@ class ThermomechanicalLoad(StrictModel):
     reference_temperature_k: Positive
     temperatures: list[Temperature] = Field(min_length=1, max_length=32)
     heat_loads: list[NodalHeat] = Field(default_factory=list, max_length=32)
+    transient: ThermalTransient | None = None
 
 
 class StructuralArguments(MeshArguments):
     verification: AnalysisVerification | None = None
     youngs_modulus_pa: Positive | None = None
     poisson_ratio: float | None = Field(default=None, gt=-1, lt=0.5, allow_inf_nan=False)
-    material: EngineeringMaterial | None = None
+    material: MaterialModel | None = None
     laminate: SolidLaminate | None = None
     pressures: list[PressureLoad] = Field(default_factory=list, max_length=32)
     nonlinear: NonlinearStep | None = None
@@ -287,6 +425,11 @@ class StructuralArguments(MeshArguments):
     thermal: ThermomechanicalLoad | None = None
     contact_object_ids: list[str] = Field(default_factory=list, max_length=15)
     contacts: list[ContactPair] = Field(default_factory=list, max_length=32)
+    contact_materials: list[MaterialModel] = Field(default_factory=list, max_length=15)
+    load_amplitude: LoadAmplitude | None = None
+    displacement_amplitude: LoadAmplitude | None = None
+    output_every_n_increments: int = Field(default=1, ge=1)
+    retain_increment_fields: bool = False
     displacements: list[Displacement] = Field(min_length=1, max_length=32)
     forces: list[NodalForce] = Field(default_factory=list, max_length=32)
 
@@ -296,7 +439,12 @@ class StructuralArguments(MeshArguments):
 
     @model_validator(mode="after")
     def referenced_regions(self) -> Self:
-        validate_refinement(self.size_mm, self.verification)
+        validate_refinement(
+            self.size_mm,
+            self.verification,
+            transient=self.dynamics is not None or bool(self.thermal and self.thermal.transient),
+            history=self.nonlinear is not None,
+        )
         legacy = self.youngs_modulus_pa is not None or self.poisson_ratio is not None
         if sum((legacy, self.material is not None, self.laminate is not None)) != 1:
             raise ValueError("Supply exactly one legacy isotropic pair, material or laminate")
@@ -307,10 +455,58 @@ class StructuralArguments(MeshArguments):
             if self.material
             else ([p.material for p in self.laminate.plies] if self.laminate else [])
         )
-        if any(m.plastic_curve for m in materials) and self.nonlinear is None:
+        if self.contact_materials:
+            if len(self.contact_materials) != len(self.contact_object_ids):
+                raise ValueError("Supply one material per additional contact body")
+            materials += self.contact_materials
+        if (
+            any(isinstance(m, EngineeringMaterial) and m.plastic_curve for m in materials)
+            and self.nonlinear is None
+        ):
             raise ValueError("Plasticity requires an explicit nonlinear step")
-        if self.dynamics and (not materials or any(m.density_kg_m3 is None for m in materials)):
+        schedule = self.dynamics or (self.thermal.transient if self.thermal else None)
+        duration = (
+            schedule.time_step_s * schedule.time_steps
+            if schedule
+            else (self.nonlinear.duration_s if self.nonlinear else 1)
+        )
+        if any(isinstance(m, HashinDamageMaterial) for m in materials) and self.nonlinear is None:
+            raise ValueError("Progressive composite damage requires an explicit nonlinear step")
+        has_history = (
+            self.load_amplitude
+            or self.displacement_amplitude
+            or any(boundary.amplitude for boundary in self.displacements)
+            or bool(self.thermal and any(t.amplitude for t in self.thermal.temperatures))
+        )
+        if has_history and schedule is None and self.nonlinear is None:
+            raise ValueError("Static load histories require an explicit incremental step")
+        for boundary in self.displacements:
+            if boundary.amplitude and boundary.amplitude.points[-1][0] < (duration):
+                raise ValueError("Boundary amplitude must cover the requested duration")
+        if self.displacement_amplitude and self.displacement_amplitude.points[-1][0] < (duration):
+            raise ValueError("Displacement amplitude must cover the load-step duration")
+        if any(isinstance(m, HyperelasticMaterial) for m in materials) and (
+            not self.nonlinear or not self.nonlinear.large_deformation
+        ):
+            raise ValueError("Hyperelasticity requires large_deformation")
+        if (
+            self.thermal
+            and self.thermal.transient
+            and (legacy or not materials or any(m.density_kg_m3 is None for m in materials))
+        ):
+            raise ValueError("Transient thermal coupling requires material densities")
+        if self.load_amplitude and (self.load_amplitude.points[-1][0] < duration):
+            raise ValueError("Load amplitude must cover the transient duration")
+        if self.dynamics and (
+            legacy or not materials or any(m.density_kg_m3 is None for m in materials)
+        ):
             raise ValueError("Dynamics requires density for every material")
+        if (
+            self.dynamics
+            and self.dynamics.integration == "explicit"
+            and (not self.nonlinear or not self.nonlinear.large_deformation)
+        ):
+            raise ValueError("Native explicit structural dynamics requires large_deformation")
         if self.dynamics and self.thermal:
             raise ValueError("Dynamic thermal coupling is not qualified")
         if self.contact_object_ids and (
@@ -320,12 +516,19 @@ class StructuralArguments(MeshArguments):
             raise ValueError("Contact bodies must be distinct and have contact definitions")
         if self.contacts and (not self.contact_object_ids or self.nonlinear is None):
             raise ValueError("Contact requires additional bodies and an explicit nonlinear step")
-        if self.laminate and (self.contacts or self.thermal):
-            raise ValueError("Laminate contact/thermal combinations require separate qualification")
+        if self.laminate and self.contacts and not self.contact_materials:
+            raise ValueError("Laminate contact requires explicit materials for additional bodies")
+        if any(c.conductance_w_m2k is not None for c in self.contacts) and self.thermal is None:
+            raise ValueError("Thermal contact conductance requires thermal coupling")
         names = {region.name for region in self.regions}
         references = [p.region for p in self.pressures]
         references += [r for c in self.contacts for r in (c.slave_region, c.master_region)]
         if self.thermal:
+            if any(
+                t.amplitude and t.amplitude.points[-1][0] < duration
+                for t in self.thermal.temperatures
+            ):
+                raise ValueError("Temperature history must cover the requested duration")
             references += [t.region for t in self.thermal.temperatures] + [
                 h.region for h in self.thermal.heat_loads
             ]
@@ -361,6 +564,8 @@ class ThermalArguments(MeshArguments):
     @model_validator(mode="after")
     def referenced_regions(self) -> Self:
         validate_refinement(self.size_mm, self.verification)
+        if any(boundary.amplitude for boundary in self.temperatures):
+            raise ValueError("Temperature histories require coupled structural incremental timing")
         names = {region.name for region in self.regions}
         if any(item.region not in names for item in self.temperatures) or any(
             item.region not in names for item in self.heat_loads

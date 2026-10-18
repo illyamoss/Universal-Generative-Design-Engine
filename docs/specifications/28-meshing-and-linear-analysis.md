@@ -5,7 +5,7 @@ publication with `mesh.generate`, `analysis.structural`, `analysis.thermal` and
 `analysis.fluid_internal`. Optional mesh-refinement studies and scoped numerical adequacy
 evidence follow [29](29-analysis-verification.md).
 
-The expanded structural contract is [31 — engineering materials and loads](31-engineering-materials-and-loads.md). It supersedes the initial structural restrictions below only for its explicit supported routes.
+The expanded structural contract is [32 — engineering material and load completion](32-engineering-materials-completion.md). It supersedes the initial structural restrictions below only for its explicit supported routes.
 
 ## Initial qualified boundary
 

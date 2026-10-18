@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/marioruiarruda/Hashin_3D_UMAT",
+  "commit": "a374298d4cc44f2c49b9e2c21a09c05f8721e488",
+  "license": "BSD-3-Clause",
+  "source_sha256": "04d3373ba829b17d55d95d8c463db1f16fd24dc25e9a4759fd9dd944193617c4",
+  "reference": "https://doi.org/10.3390/app13021155",
+  "calculix_source_sha256": "52a20ef7216c6e2de75eae460539915640e3140ec4a2f631a9301e01eda605ad"
+}

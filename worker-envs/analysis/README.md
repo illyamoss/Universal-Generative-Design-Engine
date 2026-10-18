@@ -47,3 +47,19 @@ Celery/Kombu and the Redis client have their upstream BSD/MIT licenses; the pinn
 7.2 server retains its BSD license. Additional physics models need new qualification.
 
 Optional `verification` on the existing analysis arguments runs an explicit mesh sequence; use the ordinary queued interface for long studies. Every level retains native evidence, and the finest mesh supplies the selected field artifact. Live solver polling renews the attempt lease between and during levels. The existing watchdog/memory/node/element budgets apply to each native run; the 256 MiB delivery limit applies to the complete study. Failed/cancelled studies publish no accepted partial solution. A numerical adequacy pass covers the declared spatial quantities and global checks only; transient time-step and turbulence wall-resolution qualification remain separate.
+
+## Optional published composite damage runtime
+
+Build after the base image, from the pinned native source and licensed vendored UMAT:
+
+```sh
+docker build --platform linux/amd64 -t ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0-hashin1 worker-envs/analysis/composite
+UGDE_REQUIRE_OCC=1 UGDE_REQUIRE_ANALYSIS=1 .venv/bin/pytest -q tests/test_engineering_materials.py tests/test_material_completion.py tests/test_composite_damage.py
+```
+
+`hashin_3d` selects this image; other materials retain the base image. Set
+`UGDE_COMPOSITE_IMAGE` only to an intentionally provisioned equivalent. The pinned BSD-3-Clause
+Hashin source, license, citation, compiler package lock and CELENT ABI bridge are in
+`composite/`; the bridge delegates all damage integration to the published model.
+See [material/load completion](../../docs/specifications/32-engineering-materials-completion.md)
+for public parameters, native qualification and model/evidence boundaries.

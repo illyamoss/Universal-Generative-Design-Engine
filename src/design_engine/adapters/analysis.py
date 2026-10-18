@@ -77,7 +77,16 @@ def run(
 
     factors = verification.get("time_step_refinement_factors") if verification else None
     if factors:
-        transient = request["arguments"]["transient"]
+        arguments = request["arguments"]
+        if request["name"] == "analysis.fluid_internal":
+            schedule_key = "transient"
+            transient = arguments[schedule_key]
+        elif arguments.get("dynamics"):
+            schedule_key = "dynamics"
+            transient = arguments[schedule_key]
+        else:
+            schedule_key = "thermal"
+            transient = arguments[schedule_key]["transient"]
         mesh_size = sizes[-1] if sizes else request["arguments"]["size_mm"]
         mesh_refinement = report.get("refinement")
         base_report = dict(report)
@@ -101,17 +110,25 @@ def run(
             arguments = {
                 **request["arguments"],
                 "size_mm": mesh_size,
-                "transient": {
-                    **transient,
-                    "time_step_s": transient["time_step_s"] / factor,
-                    "time_steps": transient["time_steps"] * factor,
-                },
                 "verification": {
                     **verification,
                     "mesh_sizes_mm": None,
                     "time_step_refinement_factors": None,
                 },
             }
+            refined_schedule = {
+                **transient,
+                "time_step_s": transient["time_step_s"] / factor,
+                "time_steps": transient["time_steps"] * factor,
+            }
+            if schedule_key == "thermal":
+                arguments["thermal"] = {**arguments["thermal"], "transient": refined_schedule}
+            else:
+                arguments[schedule_key] = refined_schedule
+            if request["name"] != "analysis.fluid_internal":
+                arguments["output_every_n_increments"] = (
+                    request["arguments"].get("output_every_n_increments", 1) * factor
+                )
             (level / "request.json").write_text(json.dumps({**request, "arguments": arguments}))
             try:
                 level_report = _run_single(level, cancelled=cancelled, job_id=job_id)
@@ -126,8 +143,8 @@ def run(
                     **level_report,
                     "size_mm": mesh_size,
                     "time_step_refinement_factor": factor,
-                    "time_step_s": arguments["transient"]["time_step_s"],
-                    "time_steps": arguments["transient"]["time_steps"],
+                    "time_step_s": refined_schedule["time_step_s"],
+                    "time_steps": refined_schedule["time_steps"],
                     "evidence_directory": str(level.relative_to(directory)),
                 }
             )
@@ -220,6 +237,11 @@ def _run_single(
     shutil.copyfile(repository / "worker-envs/analysis/worker.py", worker / "worker.py")
     name = "ugde-analysis-" + uuid.uuid4().hex
     image = os.environ.get("UGDE_ANALYSIS_IMAGE", DEFAULT_IMAGE)
+    arguments = request["arguments"]
+    materials = [arguments.get("material"), *arguments.get("contact_materials", [])]
+    materials += [ply["material"] for ply in (arguments.get("laminate") or {}).get("plies", [])]
+    if any(material and material.get("kind") == "hashin_3d" for material in materials):
+        image = os.environ.get("UGDE_COMPOSITE_IMAGE", DEFAULT_IMAGE + "-hashin1")
     command = [
         "docker",
         "run",
