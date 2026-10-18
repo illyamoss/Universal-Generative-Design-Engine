@@ -17,7 +17,7 @@ import "./style.css";
 
 const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("Viewer root is missing");
-app.innerHTML = `<canvas id="canvas" aria-label="Interactive design preview"></canvas>
+app.innerHTML = `<div id="viewport"><canvas id="canvas" aria-label="Interactive design preview"></canvas></div>
   <header><div class="identity"><div class="workspace-switcher">
     <button id="workspace-trigger" class="workspace-trigger" type="button" aria-haspopup="true" aria-expanded="false">
       <span class="workspace-label">PROJECT</span><span id="workspace-name">Loading projects…</span>
@@ -42,7 +42,7 @@ app.innerHTML = `<canvas id="canvas" aria-label="Interactive design preview"></c
     <div id="history-message" class="history-message" role="status"></div>
   </aside>
   <div id="hover-label" role="tooltip" hidden></div>
-  <footer><div id="render-state" aria-live="off">Studio preview</div><div id="hint">Hover to identify <span>·</span> X X-ray <span>·</span> F frame <span>·</span> Drag / MMB orbit <span>·</span> Shift+MMB pan <span>·</span> Scroll zoom</div></footer>`;
+  <footer><div id="render-state" aria-live="off">Studio preview</div><details id="shortcut-help"><summary aria-label="Keyboard and mouse help">?</summary><div id="hint">C isolate / restore · X X-ray · F frame · Esc clear selection · P presentation<br>Drag / MMB orbit · Shift+MMB pan · Scroll zoom · Shift-click multi-select</div></details></footer>`;
 const status = document.querySelector<HTMLElement>("#status")!;
 const canvas = document.querySelector<HTMLCanvasElement>("#canvas")!;
 const themeButton = document.querySelector<HTMLButtonElement>("#theme")!;
@@ -148,7 +148,21 @@ const browser = new ProjectBrowser(
   (hidden, isolated, ids) => {
     for (const part of model?.children ?? [])
       part.visible = !hidden.has(part.name) && (!isolated || ids.has(part.name));
+    canvas.dataset.isolated = String(isolated);
+    canvas.dataset.visibleObjects = (model?.children ?? [])
+      .filter((part) => part.visible)
+      .map((part) => part.name)
+      .join(",");
     setHoveredPart(null);
+  },
+  (id) => {
+    const part = model?.children.find((part) => part.name === id);
+    if (!part) return null;
+    const size = new THREE.Box3()
+      .setFromObject(part)
+      .getSize(new THREE.Vector3())
+      .multiplyScalar(1000);
+    return `${[size.x, size.y, size.z].map((value) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value)).join(" × ")} mm · overall`;
   },
 );
 let clickStart: { x: number; y: number; button: number } | null = null;
@@ -214,7 +228,9 @@ function updateHover(event: PointerEvent): void {
     -((event.clientY - bounds.top) / bounds.height) * 2 + 1,
   );
   raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObject(model, true)[0];
+  const hit = raycaster
+    .intersectObject(model, true)
+    .find((entry) => previewPartForIntersection(entry, model!)?.visible);
   setHoveredPart(hit ? previewPartForIntersection(hit, model) : null, event);
 }
 canvas.addEventListener("pointermove", updateHover);
@@ -241,7 +257,13 @@ function handleViewerShortcut(event: KeyboardEvent): void {
     browser.select(null);
     setHoveredPart(null);
   }
-  if (event.code === "KeyF") {
+  if (event.code === "KeyC") {
+    event.preventDefault();
+    browser.toggleIsolation();
+  } else if (event.code === "KeyP") {
+    event.preventDefault();
+    app!.classList.toggle("presentation");
+  } else if (event.code === "KeyF") {
     event.preventDefault();
     frameDesign?.();
   } else if (event.code === "KeyX") {
@@ -411,8 +433,18 @@ async function refreshRevisionHistory(): Promise<void> {
 }
 
 function setHistoryOpen(open: boolean): void {
+  if (open) browser.setOpen(false);
   historyPanel.hidden = !open;
+  app!.classList.toggle(
+    "dock-open",
+    open || !document.querySelector<HTMLElement>("#model-panel")!.hidden,
+  );
   historyTrigger.setAttribute("aria-expanded", String(open));
+  try {
+    localStorage.setItem("ugde-navigation", open ? "history" : "closed");
+  } catch (error) {
+    console.debug("Navigation preference unavailable", error);
+  }
   if (open) void refreshRevisionHistory();
 }
 
@@ -484,12 +516,6 @@ document.addEventListener("pointerdown", (event) => {
     !workspaceTrigger.contains(event.target as Node)
   )
     toggleWorkspaceMenu(false);
-  if (
-    !historyPanel.contains(event.target as Node) &&
-    !historyTrigger.contains(event.target as Node) &&
-    !historyPanel.hidden
-  )
-    setHistoryOpen(false);
 });
 renameForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -546,8 +572,8 @@ createForm.addEventListener("submit", async (event) => {
 });
 
 function resize() {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
+  const width = Math.max(canvas.clientWidth, 1);
+  const height = Math.max(canvas.clientHeight, 1);
   renderer.setSize(width, height, false);
   studio.resize(width, height);
   camera.aspect = width / height;
@@ -579,6 +605,34 @@ function hasAuthoredMaterials(value: unknown): boolean {
   });
 }
 
+const dockSize = document.createElement("input");
+dockSize.type = "range";
+dockSize.min = "240";
+dockSize.max = "380";
+dockSize.value = "280";
+dockSize.id = "dock-size";
+dockSize.setAttribute("aria-label", "Navigation width");
+document.querySelector("#model-panel")!.append(dockSize);
+try {
+  const savedWidth = Number(localStorage.getItem("ugde-dock-width"));
+  if (savedWidth >= 240 && savedWidth <= 380) dockSize.value = String(savedWidth);
+} catch (error) {
+  console.debug("Navigation preference unavailable", error);
+}
+function applyDockWidth(): void {
+  document.documentElement.style.setProperty("--dock-width", `${dockSize.value}px`);
+}
+applyDockWidth();
+dockSize.addEventListener("input", applyDockWidth);
+dockSize.addEventListener("change", () => {
+  try {
+    localStorage.setItem("ugde-dock-width", dockSize.value);
+  } catch (error) {
+    console.debug("Navigation preference unavailable", error);
+  }
+});
+const viewportObserver = new ResizeObserver(resize);
+viewportObserver.observe(canvas);
 window.addEventListener("resize", resize);
 resize();
 function animate() {
@@ -673,7 +727,11 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
     studio.stage(bounds, radius);
     frameDesign = () => {
       const selectionBounds = new THREE.Box3();
-      for (const selected of selectedParts) selectionBounds.expandByObject(selected);
+      for (const selected of selectedParts)
+        if (selected.visible) selectionBounds.expandByObject(selected);
+      if (selectionBounds.isEmpty())
+        for (const part of model?.children ?? [])
+          if (part.visible) selectionBounds.expandByObject(part);
       const focusCenter = selectionBounds.isEmpty()
         ? center
         : selectionBounds.getCenter(new THREE.Vector3());
@@ -683,8 +741,11 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
       controls.target.copy(focusCenter);
       const verticalHalfAngle = THREE.MathUtils.degToRad(camera.fov / 2);
       const horizontalHalfAngle = Math.atan(Math.tan(verticalHalfAngle) * camera.aspect);
+      const card = document.querySelector<HTMLElement>("#selection-card");
+      const clearance = card && !card.hidden ? 0.8 : 1;
       const distance =
-        (focusRadius * 0.65) / Math.sin(Math.min(verticalHalfAngle, horizontalHalfAngle));
+        (focusRadius * 0.65) /
+        (Math.sin(Math.min(verticalHalfAngle, horizontalHalfAngle)) * clearance);
       camera.position.copy(
         focusCenter.clone().add(new THREE.Vector3(1, -1, 0.8).normalize().multiplyScalar(distance)),
       );
@@ -716,6 +777,7 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
 window.addEventListener("pagehide", (event) => {
   if (event.persisted) return;
   pending?.abort();
+  viewportObserver.disconnect();
   xrayMode.dispose();
   cancelAnimationFrame(frame);
   if (model) disposeObject(model);
@@ -794,3 +856,11 @@ function openLocation(): void {
 }
 window.addEventListener("hashchange", openLocation);
 openLocation();
+
+try {
+  const navigation = localStorage.getItem("ugde-navigation");
+  if (navigation === "model") browser.setOpen(true);
+  else if (navigation === "history") setHistoryOpen(true);
+} catch (error) {
+  console.debug("Navigation preference unavailable", error);
+}

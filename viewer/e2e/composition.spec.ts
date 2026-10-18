@@ -56,7 +56,7 @@ async function open(page: Page, workspaceId: string) {
   else await page.goto(url);
 }
 
-test("shows only a full-screen preview and status on a narrow viewport", async ({
+test("keeps the viewport clear within the minimal shell on narrow screens", async ({
   page,
   request,
 }) => {
@@ -65,13 +65,16 @@ test("shows only a full-screen preview and status on a narrow viewport", async (
   await open(page, design.workspaceId);
   await expect(page.locator("#status")).toContainText(design.revisionId);
   await expect(page.locator("input:visible, select:visible, #inspection:visible")).toHaveCount(0);
-  await expect(page.getByRole("button")).toHaveCount(4);
+  await expect(page.locator("#model-panel")).toBeHidden();
+  await expect(page.locator("#history-panel")).toBeHidden();
+  await expect(page.locator("#selection-card")).toBeHidden();
   await expect(page.getByRole("button", { name: "Switch to dark theme" })).toBeVisible();
   await expect(page.getByRole("button", { name: "History" })).toBeVisible();
   await expect(page.getByRole("button", { name: /X-ray/i })).toHaveCount(0);
   const canvas = await page.locator("#canvas").boundingBox();
   expect(canvas?.width).toBe(390);
-  expect(canvas?.height).toBe(844);
+  expect(canvas?.height).toBe(750);
+  expect(canvas?.y).toBe(64);
 });
 
 test("X toggles X-ray without adding an on-screen control", async ({ page, request }) => {
@@ -172,14 +175,15 @@ test("persists light and dark themes and supports middle-mouse navigation", asyn
   await page.reload();
   await expect(page.getByRole("button", { name: "Switch to light theme" })).toBeVisible();
   await page.getByRole("button", { name: "Switch to light theme" }).click();
+  await expect(page.locator("#status")).toContainText(design.revisionId);
   const before = await page.locator("canvas").screenshot();
   await page.mouse.move(320, 240);
   await page.mouse.down({ button: "middle" });
   await page.mouse.move(420, 290, { steps: 10 });
   await page.mouse.up({ button: "middle" });
-  await expect
-    .poll(async () => Buffer.compare(before, await page.locator("canvas").screenshot()))
-    .not.toBe(0);
+  // Await the software-WebGL capture itself; polling can time out during a valid capture.
+  const after = await page.locator("canvas").screenshot();
+  expect(Buffer.compare(before, after)).not.toBe(0);
   await expect(page.locator("#render-state")).toHaveText("Studio preview");
   expect(errors).toEqual([]);
 });

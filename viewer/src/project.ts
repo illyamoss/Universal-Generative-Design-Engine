@@ -81,6 +81,11 @@ export class ProjectBrowser {
   private readonly hidden = new Set<string>();
   private readonly collapsed = new Set<string>();
   private isolated = false;
+  private readonly isolatedIds = new Set<string>();
+  private filter = "";
+  private historical = false;
+  private card: HTMLElement;
+  private isolationStatus: HTMLElement;
   private panel: HTMLElement;
   private tree: HTMLElement;
   private details: HTMLElement;
@@ -94,6 +99,7 @@ export class ProjectBrowser {
       isolated: boolean,
       selected: Set<string>,
     ) => void,
+    private readonly dimensions: (id: string) => string | null,
   ) {
     const trigger = document.createElement("button");
     trigger.id = "model-trigger";
@@ -107,7 +113,7 @@ export class ProjectBrowser {
     this.panel.hidden = true;
     this.panel.className = "model-panel";
     this.panel.setAttribute("aria-label", "Project model");
-    this.panel.innerHTML = `<div class="model-heading"><span>DESIGN STRUCTURE</span><button type="button" aria-label="Close model browser">×</button></div><div id="model-tree" role="tree" aria-label="Assembly and parts"></div><div class="model-actions"><button id="isolate-part" type="button">Isolate selection</button><button id="show-parts" type="button">Show all</button></div><div id="part-details"></div>`;
+    this.panel.innerHTML = `<div class="model-heading"><span>DESIGN STRUCTURE</span><button type="button" aria-label="Close model browser">×</button></div><input id="model-search" type="search" aria-label="Search parts" placeholder="Search parts…"><div id="model-tree" role="tree" aria-label="Assembly and parts"></div><div class="model-actions"><button id="isolate-part" type="button">Isolate selection</button><button id="show-parts" type="button">Show all</button></div>`;
     document.querySelector("#app")!.append(this.panel);
     const resources = document.createElement("details");
     resources.className = "project-evidence";
@@ -118,11 +124,45 @@ export class ProjectBrowser {
       if (resources.open) void this.refreshRecords();
     });
     this.tree = this.panel.querySelector("#model-tree")!;
-    this.details = this.panel.querySelector("#part-details")!;
+    this.tree.addEventListener("keydown", (event) => {
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      const items = Array.from(this.tree.querySelectorAll<HTMLButtonElement>(".model-node"));
+      const current = items.indexOf(document.activeElement as HTMLButtonElement);
+      const index =
+        event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? items.length - 1
+            : Math.max(
+                0,
+                Math.min(items.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)),
+              );
+      items[index]?.focus();
+      event.preventDefault();
+    });
+    this.card = document.createElement("section");
+    this.card.id = "selection-card";
+    this.card.hidden = true;
+    this.card.setAttribute("aria-label", "Selected part");
+    this.card.innerHTML = `<div id="selection-summary"></div><details id="selection-expanded"><summary>Details</summary><div id="part-details"></div></details>`;
+    document.querySelector("#viewport")!.append(this.card);
+    this.details = this.card.querySelector("#part-details")!;
+    this.isolationStatus = document.createElement("button");
+    this.isolationStatus.id = "isolation-status";
+    this.isolationStatus.hidden = true;
+    this.isolationStatus.textContent = "Isolated · C to restore";
+    this.isolationStatus.addEventListener("click", () => this.toggleIsolation());
+    document.querySelector("#viewport")!.append(this.isolationStatus);
+    this.panel
+      .querySelector<HTMLInputElement>("#model-search")!
+      .addEventListener("input", (event) => {
+        this.filter = (event.target as HTMLInputElement).value.toLowerCase();
+        this.render();
+      });
     this.focus = document.createElement("div");
     this.focus.id = "part-focus";
     this.focus.setAttribute("role", "status");
-    document.querySelector("#app")!.append(this.focus);
+    this.card.append(this.focus);
     const heartbeat = window.setInterval(() => {
       if (this.contextId)
         void fetch(`/api/viewer-contexts/${this.contextId}/heartbeat`, { method: "POST" }).catch(
@@ -131,17 +171,13 @@ export class ProjectBrowser {
     }, 30000);
     window.addEventListener("pagehide", () => window.clearInterval(heartbeat));
     trigger.addEventListener("click", () => {
-      this.panel.hidden = !this.panel.hidden;
-      trigger.setAttribute("aria-expanded", String(!this.panel.hidden));
+      this.setOpen(this.panel.hidden);
     });
     this.panel.querySelector(".model-heading button")!.addEventListener("click", () => {
-      this.panel.hidden = true;
-      trigger.setAttribute("aria-expanded", "false");
+      this.setOpen(false);
     });
     this.panel.querySelector("#isolate-part")!.addEventListener("click", () => {
-      if (!this.selected.size) return;
-      this.isolated = !this.isolated;
-      this.updateVisibility();
+      this.toggleIsolation();
     });
     this.panel.querySelector("#show-parts")!.addEventListener("click", () => {
       this.hidden.clear();
@@ -153,6 +189,7 @@ export class ProjectBrowser {
 
   load(workspace: string, revision: string, nodes: ModelNode[], preserveSelection = false): void {
     const retain = preserveSelection && this.workspace === workspace;
+    this.historical = !preserveSelection;
     this.generation++;
     this.workspace = workspace;
     this.revision = revision;
@@ -163,7 +200,8 @@ export class ProjectBrowser {
     if (retain) {
       for (const id of this.selected) if (!available.has(id)) this.selected.delete(id);
       for (const id of this.hidden) if (!available.has(id)) this.hidden.delete(id);
-      if (!this.selected.size) this.isolated = false;
+      for (const id of this.isolatedIds) if (!available.has(id)) this.isolatedIds.delete(id);
+      if (!this.isolatedIds.size) this.isolated = false;
     } else {
       this.selected.clear();
       this.hidden.clear();
@@ -179,6 +217,34 @@ export class ProjectBrowser {
     void this.refreshRecords();
   }
 
+  setOpen(open: boolean): void {
+    this.panel.hidden = !open;
+    try {
+      localStorage.setItem("ugde-navigation", open ? "model" : "closed");
+    } catch (error) {
+      console.debug("Navigation preference unavailable", error);
+    }
+    document.querySelector("#model-trigger")!.setAttribute("aria-expanded", String(open));
+    if (open) {
+      document.querySelector<HTMLElement>("#history-panel")!.hidden = true;
+      document.querySelector("#history-trigger")!.setAttribute("aria-expanded", "false");
+    }
+    document
+      .querySelector("#app")!
+      .classList.toggle(
+        "dock-open",
+        open || !document.querySelector<HTMLElement>("#history-panel")!.hidden,
+      );
+  }
+
+  toggleIsolation(): void {
+    if (!this.isolated && !this.selected.size) return;
+    this.isolated = !this.isolated;
+    this.isolatedIds.clear();
+    if (this.isolated) for (const id of this.selected) this.isolatedIds.add(id);
+    this.updateVisibility();
+  }
+
   select(id: string | null, additive = false): void {
     if (!additive) this.selected.clear();
     if (id) {
@@ -190,12 +256,27 @@ export class ProjectBrowser {
     this.updateVisibility();
     this.publish();
     void this.inspect();
+    this.tree.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    if (id && window.innerWidth <= 700) this.setOpen(false);
   }
 
   private render(): void {
     this.tree.replaceChildren();
+    const matching = new Set<string>();
+    if (this.filter) {
+      for (const node of this.nodes) {
+        if (!node.path.join(" / ").toLowerCase().includes(this.filter)) continue;
+        matching.add(node.id);
+        let parent = node.parent_id;
+        while (parent) {
+          matching.add(parent);
+          parent = this.nodes.find((ancestor) => ancestor.id === parent)?.parent_id ?? null;
+        }
+      }
+    }
     const append = (parent: string | null, depth: number): void => {
       for (const node of this.nodes.filter((item) => item.parent_id === parent)) {
+        if (this.filter && !matching.has(node.id)) continue;
         const row = document.createElement("div");
         row.className = "model-row";
         row.style.paddingLeft = `${depth * 14}px`;
@@ -205,6 +286,11 @@ export class ProjectBrowser {
         button.setAttribute("role", "treeitem");
         button.setAttribute("aria-level", String(depth + 1));
         button.dataset.objectId = node.id;
+        if (node.kind === "assembly")
+          button.setAttribute(
+            "aria-expanded",
+            String(!this.collapsed.has(node.id) || Boolean(this.filter)),
+          );
         button.setAttribute("aria-selected", String(this.selected.has(node.id)));
         button.title = `${node.path.join(" / ")} · ${node.id}`;
         const icon = document.createElement("span");
@@ -247,14 +333,16 @@ export class ProjectBrowser {
           row.append(hide);
         }
         this.tree.append(row);
-        if (node.kind === "assembly" && !this.collapsed.has(node.id)) append(node.id, depth + 1);
+        if (node.kind === "assembly" && (!this.collapsed.has(node.id) || this.filter))
+          append(node.id, depth + 1);
       }
     };
     append(null, 0);
   }
 
   private updateVisibility(): void {
-    this.visibility(this.hidden, this.isolated, this.selected);
+    this.isolationStatus.hidden = !this.isolated;
+    this.visibility(this.hidden, this.isolated, this.isolatedIds);
   }
 
   private publish(): void {
@@ -359,6 +447,44 @@ export class ProjectBrowser {
     const selection = [...this.selected];
     const revision = this.revision;
     this.details.replaceChildren();
+    this.card.hidden = selection.length === 0;
+    const summary = this.card.querySelector<HTMLElement>("#selection-summary")!;
+    summary.replaceChildren();
+    const nodes = this.nodes.filter((node) => this.selected.has(node.id));
+    const heading = document.createElement("h2");
+    heading.textContent = nodes.length === 1 ? nodes[0]!.name : `${nodes.length} parts selected`;
+    const swatch = document.createElement("span");
+    swatch.className = "selection-swatch";
+    swatch.style.background =
+      nodes.length === 1 ? (nodes[0]!.appearance?.color ?? "#aeb8c4") : "#aeb8c4";
+    heading.prepend(swatch);
+    const path = document.createElement("p");
+    path.className = "selection-path";
+    path.textContent =
+      nodes.length === 1
+        ? nodes[0]!.path.slice(0, -1).join(" / ") || "Project root"
+        : nodes.map((node) => node.name).join(", ");
+    const scope = document.createElement("p");
+    scope.className = "selection-scope";
+    scope.textContent = nodes.some((node) => node.definition_id)
+      ? "This instance · shared definition"
+      : "Selected part";
+    summary.append(heading, path, scope);
+    if (selection.length === 1) {
+      const size = this.dimensions(selection[0]!);
+      if (size) {
+        const dimensions = document.createElement("p");
+        dimensions.textContent = size;
+        dimensions.title = "Preview axis-aligned bounding dimensions";
+        summary.append(dimensions);
+      }
+    }
+    if (this.historical) {
+      const historical = document.createElement("p");
+      historical.className = "historical-selection";
+      historical.textContent = "Historical revision · focus is pinned to this version";
+      summary.append(historical);
+    }
     if (selection.length !== 1) return;
     try {
       const response = await fetch(
@@ -371,6 +497,19 @@ export class ProjectBrowser {
         !isRecord(data)
       )
         return;
+      if (isRecord(data.editability) && data.editability.shared_definition === true)
+        scope.textContent = "Shared definition · edits affect linked instances";
+      if (Array.isArray(data.instances) && data.instances.length) {
+        const quantity = document.createElement("p");
+        quantity.textContent = `${data.instances.length + 1} occurrences in project`;
+        summary.append(quantity);
+      }
+      const object = isRecord(data.object) ? data.object : {};
+      if (typeof object.description === "string" && object.description) {
+        const description = document.createElement("p");
+        description.textContent = object.description;
+        summary.append(description);
+      }
       const title = document.createElement("h3");
       title.textContent = "Features and dimensions";
       const features = Array.isArray(data.features) ? data.features : [];

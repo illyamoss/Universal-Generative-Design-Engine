@@ -144,6 +144,7 @@ test("historical preview restores the matching model names and colors", async ({
   await expect(page.locator("#status")).toContainText(`${previous} · 1 object · history`, {
     timeout: 15000,
   });
+  await page.getByRole("button", { name: "Model", exact: true }).click();
   const old = page.getByRole("treeitem", { name: "Front-left arm" });
   await expect(old).toBeVisible();
   await expect(old.locator(".model-marker")).toHaveCSS("color", "rgb(177, 93, 63)");
@@ -160,4 +161,60 @@ test("a project can open before any geometry exists", async ({ page, request }) 
   await expect(page.locator("#status")).toContainText("0 objects");
   await page.getByRole("button", { name: "Model", exact: true }).click();
   await expect(page.getByRole("treeitem", { name: "Airframe" })).toBeVisible();
+});
+
+test("minimal dock, selection card and reversible keyboard isolation", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90000);
+  const { design, part } = await namedDesign(request);
+  const other = await mutate(
+    request,
+    design,
+    "geometry.box",
+    {
+      size: { value: [5, 5, 5], unit: "mm" },
+    },
+    { name: "Rear mount" },
+  );
+  await page.goto(`/#${design.workspace_id}`);
+  await expect(page.locator("#status")).toContainText(design.result_revision);
+  await expect(page.locator("#selection-card")).toBeHidden();
+  const full = await page.locator("#canvas").boundingBox();
+  await page.getByRole("button", { name: "Model", exact: true }).click();
+  const docked = await page.locator("#canvas").boundingBox();
+  expect(docked!.x).toBeGreaterThan(full!.x + 200);
+  await page.getByRole("treeitem", { name: "Front-left arm" }).click();
+  await expect(page.locator("#selection-card")).toBeVisible();
+  await expect(page.locator("#selection-summary")).toContainText("20 × 10 × 5 mm");
+  await expect(page.locator("#selection-expanded")).not.toHaveAttribute("open", "");
+  await page.getByRole("button", { name: "Hide Rear mount", exact: true }).click();
+  await page.keyboard.press("c");
+  await expect(page.locator("#canvas")).toHaveAttribute("data-visible-objects", part);
+  await expect(page.locator("#canvas")).toHaveAttribute("data-isolated", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#selection-card")).toBeHidden();
+  await expect(page.locator("#canvas")).toHaveAttribute("data-visible-objects", part);
+  await page.keyboard.press("c");
+  await expect(page.locator("#canvas")).toHaveAttribute("data-isolated", "false");
+  await expect(page.locator("#canvas")).toHaveAttribute("data-visible-objects", part);
+  await page.getByRole("button", { name: "Show all", exact: true }).click();
+  await expect(page.locator("#canvas")).toHaveAttribute("data-visible-objects", `${part},${other}`);
+  await page.getByRole("treeitem", { name: "Front-left arm" }).click();
+  await page.getByRole("treeitem", { name: "Rear mount" }).click({ modifiers: ["Shift"] });
+  await expect(page.locator("#selection-summary")).toContainText("2 parts selected");
+  await page.getByRole("searchbox", { name: "Search parts" }).fill("c");
+  await expect(page.locator("#canvas")).toHaveAttribute("data-isolated", "false");
+  await page.getByRole("searchbox", { name: "Search parts" }).fill("");
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await expect(page.locator("#model-panel")).toBeHidden();
+  await expect(page.locator("#history-panel")).toBeVisible();
+  await page.getByRole("button", { name: "Model", exact: true }).click();
+  await expect(page.locator("#history-panel")).toBeHidden();
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.getByRole("treeitem", { name: "Front-left arm" }).click();
+  await expect(page.locator("#model-panel")).toBeHidden();
+  await expect(page.locator("#selection-card")).toBeVisible();
+  await page.screenshot({ path: "test-results/minimal-selection-card.png" });
 });
