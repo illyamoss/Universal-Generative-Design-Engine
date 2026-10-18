@@ -2,7 +2,7 @@
 
 This is a future-state user guide: it assumes the [master specification](specifications/master-specification.md) has been fully implemented and qualified. It describes how to direct the engine, not which capabilities are available in the current build. The product is for industrial engineering. The full-screen viewer is a live preview; measurements, sections, simulations and acceptance evidence come from inspection and analysis artifacts.
 
-For a reusable agent instruction set, see the [engineering design agent system prompt](engineer-system-prompt.md). It assumes a fully implemented engine but requires the model to verify the live capability registry before each design workflow.
+For a reusable agent instruction set, see the [engineering design agent system prompt](engineer-system-prompt.md). It works against the actual deployment, discovers live capabilities, and includes design-quality standards, visual iteration, project-context rules, and an evaluation plan. This manual's future-state examples remain subject to the capabilities available in that session.
 
 ## The core idea
 

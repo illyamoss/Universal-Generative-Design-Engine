@@ -212,6 +212,9 @@ a skip. See the workflow and subsystem setup guide for the exact environment.
 
 ## Documentation map
 
+- [Engineering agent system prompt](docs/engineer-system-prompt.md) — copyable MCP design
+  instructions covering mechanical design quality, structured projects, visual refinement,
+  engineering evidence, and evaluation scenarios.
 - [Master specification](docs/specifications/master-specification.md) — product scope, stack,
   design-document model, trust boundaries, and required behavior.
 - [Engineering standards](docs/engineering-standards.md) — implementation, testing, and
