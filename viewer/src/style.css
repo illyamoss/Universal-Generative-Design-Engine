@@ -973,9 +973,9 @@ footer {
   overflow: auto;
   padding: 15px 16px;
   background: var(--surface);
-  border: 2px solid color-mix(in srgb, var(--selection-accent) 75%, var(--border));
+  border: 0;
   border-radius: 12px;
-  box-shadow: 0 8px 30px var(--shadow), inset 3px 0 var(--selection-accent);
+  box-shadow: 0 8px 30px var(--shadow);
   font-size: 12px;
 }
 #selection-card[hidden] {

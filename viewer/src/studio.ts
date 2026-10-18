@@ -8,16 +8,6 @@ import { disposeObject } from "./scene";
 
 export type Theme = "light" | "dark";
 
-type SelectionMaterialPair = {
-  original: THREE.Material;
-  highlighted: THREE.Material;
-};
-
-type SelectionMaterialRecord = {
-  original: THREE.Material | THREE.Material[];
-  pairs: SelectionMaterialPair[];
-};
-
 const palettes = {
   light: { background: 0xf3f4f5, floor: "#f2f3f5", grid: "#c8cfd8", major: "#aeb9c7" },
   dark: { background: 0x171b22, floor: "#1c2129", grid: "#232932", major: "#29313c" },
@@ -127,8 +117,6 @@ export class Studio {
   private readonly fill = new THREE.HemisphereLight(0xe5edfa, 0x7a8492, 0.9);
   private readonly composer: EffectComposer;
   private readonly outline: OutlinePass;
-  private readonly highlightedMaterials = new Map<THREE.Mesh, SelectionMaterialRecord>();
-  private highlightedObjects: THREE.Object3D[] = [];
   private floor: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial> | null = null;
   private diagonal = 1;
   private readonly center = new THREE.Vector3();
@@ -158,10 +146,11 @@ export class Studio {
     this.composer = new EffectComposer(renderer);
     this.composer.addPass(new RenderPass(scene, camera));
     this.outline = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
-    this.outline.edgeStrength = 10;
-    this.outline.edgeThickness = 4;
+    this.outline.edgeStrength = 3;
+    this.outline.edgeThickness = 1.5;
     this.outline.pulsePeriod = 0;
-    this.setSelectionOutlineTheme(this.theme);
+    this.outline.visibleEdgeColor.set(0x3d7cad);
+    this.outline.hiddenEdgeColor.set(0x8bb4d3);
     this.composer.addPass(this.outline);
     this.composer.addPass(new OutputPass());
     this.setTheme("light");
@@ -172,73 +161,14 @@ export class Studio {
   }
 
   highlight(object: THREE.Object3D | THREE.Object3D[] | null): void {
-    this.highlightedObjects = [...new Set(Array.isArray(object) ? object : object ? [object] : [])];
-    this.outline.selectedObjects = this.highlightedObjects;
-    this.clearHighlightedMaterials();
-    this.applyHighlightedMaterials();
-  }
-
-  private setSelectionOutlineTheme(theme: Theme): void {
-    this.outline.visibleEdgeColor.set(theme === "light" ? 0x006bd6 : 0x61c2ff);
-    this.outline.hiddenEdgeColor.set(theme === "light" ? 0x398de0 : 0x8bb4d3);
-    const accent = new THREE.Color(theme === "light" ? 0x0074e8 : 0x40aaff);
-    for (const record of this.highlightedMaterials.values())
-      for (const pair of record.pairs)
-        this.tintSelectionMaterial(pair.original, pair.highlighted, accent);
-  }
-
-  private tintSelectionMaterial(
-    original: THREE.Material,
-    highlighted: THREE.Material,
-    accent: THREE.Color,
-  ): void {
-    if (
-      "color" in original &&
-      original.color instanceof THREE.Color &&
-      "color" in highlighted &&
-      highlighted.color instanceof THREE.Color
-    ) {
-      highlighted.color.copy(original.color).lerp(accent, 0.22);
-    }
-    if ("emissive" in highlighted && highlighted.emissive instanceof THREE.Color) {
-      highlighted.emissive.copy(accent);
-      if ("emissiveIntensity" in highlighted && typeof highlighted.emissiveIntensity === "number") {
-        highlighted.emissiveIntensity = 0.65;
-      }
-    }
-  }
-
-  private clearHighlightedMaterials(): void {
-    for (const [mesh, record] of this.highlightedMaterials) {
-      mesh.material = record.original;
-      for (const pair of record.pairs) pair.highlighted.dispose();
-    }
-    this.highlightedMaterials.clear();
-  }
-
-  private applyHighlightedMaterials(): void {
-    const accent = new THREE.Color(this.theme === "light" ? 0x0074e8 : 0x40aaff);
-    for (const root of this.highlightedObjects) {
-      root.traverse((node) => {
-        if (!(node instanceof THREE.Mesh) || this.highlightedMaterials.has(node)) return;
-        const original = node.material;
-        const originals = Array.isArray(original) ? original : [original];
-        const pairs = originals.map((original) => {
-          const highlighted = original.clone();
-          this.tintSelectionMaterial(original, highlighted, accent);
-          return { original, highlighted };
-        });
-        this.highlightedMaterials.set(node, { original, pairs });
-        node.material = Array.isArray(original)
-          ? pairs.map((pair) => pair.highlighted)
-          : pairs[0]!.highlighted;
-      });
-    }
+    this.outline.selectedObjects = Array.isArray(object) ? object : object ? [object] : [];
   }
 
   setTheme(theme: Theme): void {
     this.theme = theme;
-    this.setSelectionOutlineTheme(theme);
+    // Additive edges wash out on a pale floor; alpha blending retains their original hue.
+    this.outline.overlayMaterial.blending =
+      theme === "light" ? THREE.NormalBlending : THREE.AdditiveBlending;
     this.scene.background = new THREE.Color(palettes[theme].background);
     this.scene.fog = new THREE.Fog(
       palettes[theme].background,
@@ -311,7 +241,6 @@ export class Studio {
   }
 
   dispose(): void {
-    this.highlight(null);
     this.floor?.material.map?.dispose();
     if (this.floor) disposeObject(this.floor);
     this.environment.dispose();
