@@ -154,9 +154,9 @@ class OperationDefinition:
                 "gmsh": "4.15.2",
                 "calculix": "2.21",
                 "availability": "checked at execution",
-                "maximum_elements": 100000,
-                "maximum_nodes": 250000,
-                "native_timeout_seconds": 180,
+                "default_maximum_elements": 100000,
+                "default_maximum_nodes": 250000,
+                "default_native_timeout_seconds": 180,
                 "memory_mib": 2048,
             }
             qualification["execution_modes"] = ["bounded_synchronous", "celery_redis_job"]
@@ -176,7 +176,12 @@ class OperationDefinition:
                     "residual_scope": "all active pressure, velocity and turbulence equations",
                     "gradient_methods": ["GREEN_GAUSS", "WEIGHTED_LEAST_SQUARES"],
                     "wall_sizing": "optional native Gmsh Distance/Threshold isotropic refinement; no wall-y-plus certification",
-                    "branch_qualification": "explicit first-order residual convergence; coarse mass balance fails",
+                    "branch_qualification": (
+                        "smooth rectangular inlet; steady laminar second-order Wang-limited FDS; "
+                        "three meshes pass 1% mass balance and 2% pressure/velocity stability at -12 residual target; "
+                        "original coarse uniform-inlet case still fails adequacy"
+                    ),
+                    "inlet_profiles": "optional native SU2 rectangular biquadratic profile; steady laminar only",
                     "transient_temporal_case": (
                         "native time-step study detects an unstable peak and failed mass balance; "
                         "overall adequacy fails"
@@ -189,6 +194,8 @@ class OperationDefinition:
                         "tests/test_analysis.py::test_branched_internal_flow_supports_multiple_ports",
                         "tests/test_analysis.py::test_internal_flow_accepts_multiple_fluid_volumes",
                         "tests/test_analysis.py::test_wall_refinement_reduces_surface_edges_and_preserves_domain",
+                        "tests/test_analysis.py::test_smooth_inlet_branch_has_conservation_and_mesh_adequacy",
+                        "tests/test_analysis.py::test_native_inlet_profile_values_and_incompatible_wall_recovery",
                     ],
                 },
                 runtime={
@@ -197,9 +204,9 @@ class OperationDefinition:
                     "gmsh": "4.15.2",
                     "su2": "8.5.0",
                     "availability": "checked at execution",
-                    "maximum_elements": 100000,
-                    "maximum_nodes": 250000,
-                    "native_timeout_seconds": 180,
+                    "default_maximum_elements": 100000,
+                    "default_maximum_nodes": 250000,
+                    "default_native_timeout_seconds": 180,
                     "memory_mib": 2048,
                 },
                 execution_modes=["bounded_synchronous", "celery_redis_job"],

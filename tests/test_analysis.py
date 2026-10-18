@@ -519,9 +519,7 @@ def test_transient_time_step_refinement_rejects_unstable_unbalanced_solution(tmp
         assert "temporal/level_002/request.json" in names
 
 
-@pytest.mark.usefixtures("native_python", "qualified_analysis")
-def test_branched_internal_flow_supports_multiple_ports(tmp_path):
-    engine, workspace, revision = start(tmp_path)
+def branched_flow(engine, workspace, revision):
     main = box(engine, workspace, revision, "main", [100, 10, 10])
     branch = box(engine, workspace, main["result_revision"], "branch", [10, 20, 10])
     branch_id = branch["outputs"]["branch"]["object_id"]
@@ -607,6 +605,14 @@ def test_branched_internal_flow_supports_multiple_ports(tmp_path):
             "pressure_pa": 0,
         },
     ]
+    return fused, args
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_branched_internal_flow_supports_multiple_ports(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    fused, args = branched_flow(engine, workspace, revision)
+    branch_angle = math.radians(20)
     baseline = engine.analyze(
         request(
             workspace,
@@ -1172,3 +1178,141 @@ def test_wall_refinement_reduces_surface_edges_and_preserves_domain(tmp_path):
         counts.append(grid.n_cells)
     assert medians[1] < 0.75 * medians[0]
     assert counts[1] > counts[0]
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_smooth_inlet_branch_has_conservation_and_mesh_adequacy(tmp_path):
+    import pyvista as pv
+
+    engine, workspace, revision = start(tmp_path)
+    fused, args = branched_flow(engine, workspace, revision)
+    args["regions"][0].update(
+        velocity_m_s=[2.25, 0, 0],
+        velocity_profile={
+            "center_mm": [0, 5, 5],
+            "axis_u": [0, 1, 0],
+            "axis_v": [0, 0, 1],
+            "half_widths_mm": [5, 5],
+        },
+    )
+    args.update(
+        size_mm=0.75,
+        spatial_order=2,
+        slope_limiter="VENKATAKRISHNAN_WANG",
+        initial_velocity_m_s=[1, 0, 0],
+        cfl_number=500,
+        maximum_iterations=2500,
+        residual_target_log10=-12,
+        maximum_elements=600000,
+        solver_timeout_seconds=480,
+        verification={
+            "mesh_sizes_mm": [0.75, 0.65, 0.55],
+            "quantities": [
+                {"name": "pressure_peak", "field": "Pressure", "unit": "Pa"},
+                {
+                    "name": "velocity_peak",
+                    "field": "Velocity",
+                    "component": "magnitude",
+                    "unit": "m/s",
+                },
+            ],
+        },
+    )
+    result = engine.analyze(
+        request(
+            workspace,
+            fused["result_revision"],
+            "analysis.fluid_internal",
+            args,
+            key="conservative-branch",
+        )
+    )
+    assert result["status"] == "succeeded", result
+    output = result["outputs"]["result"]
+    evidence = output["measurements"]
+    levels = evidence["refinement"]["levels"]
+    assert len(levels) == 3
+    assert evidence["conservation"]["status"] == "pass"
+    assert evidence["mesh_adequacy"] == evidence["solution_adequacy"] == "pass", evidence
+    angle = math.radians(20)
+    branch_normal = np.array([-math.sin(angle), math.cos(angle), 0])
+    branch_point = np.array([50 - math.sin(angle) * 20, 10 + math.cos(angle) * 20, 5]) / 1000
+    with zipfile.ZipFile(engine.artifact(workspace, output["package_artifact_id"])) as package:
+        for index, level in enumerate(levels):
+            assert level["convergence"] == "converged"
+            conservation = level["conservation"]
+            assert conservation["status"] == "pass"
+            assert conservation["relative_tolerance"] == 0.01
+            assert conservation["relative_imbalance"] < 0.01
+            prefix = f"refinement/level_{index:03}/"
+            config = package.read(prefix + "analysis.cfg").decode()
+            assert "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN_WANG" in config
+            assert "SPECIFIED_INLET_PROFILE= YES" in config
+            assert "CONV_RESIDUAL_MINVAL= -12" in config
+            assert package.read(prefix + "inlet.dat").startswith(b"NMARK= 1")
+            # Integral of 2.25*(1-u^2)*(1-v^2) over the 10mm square = 1e-4 m^3/s.
+            assert conservation["port_mass_flow_kg_s"]["inlet"] == pytest.approx(1e-4, rel=0.01)
+            assert "MUSCL_FLOW= YES" in config
+            assert "OUTPUT_WRT_FREQ= 2500" in config
+            path = tmp_path / f"branch-level-{index}.vtu"
+            path.write_bytes(package.read(prefix + "results.vtu"))
+            grid = pv.read(path)
+            surface = grid.extract_surface(algorithm="dataset_surface")
+            centers = surface.cell_centers().points
+            for name, normal, point in [
+                ("inlet", np.array([-1, 0, 0]), np.zeros(3)),
+                ("outlet_main", np.array([1, 0, 0]), np.array([0.1, 0, 0])),
+                ("outlet_branch", branch_normal, branch_point),
+            ]:
+                selected = np.isclose(centers @ normal, point @ normal, atol=1e-8, rtol=0)
+                assert selected.any()
+                integrated = surface.extract_cells(selected).integrate_data()
+                outward = float(integrated.point_data["Velocity"][0] @ normal)
+                assert conservation["port_mass_flow_kg_s"][name] == pytest.approx(
+                    -outward, rel=2e-5
+                )
+    assert engine.workspace(workspace)["main_revision"] == fused["result_revision"]
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+@pytest.mark.parametrize("half_width", [5, 4, 6])
+def test_native_inlet_profile_values_and_incompatible_wall_recovery(tmp_path, half_width):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    args = internal_fluid(made["outputs"]["duct"]["object_id"], size=5)
+    args["regions"][0]["velocity_profile"] = {
+        "center_mm": [0, 5, 5],
+        "axis_u": [0, 1, 0],
+        "axis_v": [0, 0, 1],
+        "half_widths_mm": [half_width, 5],
+    }
+    args["inlet_velocity_m_s"] = [2.25, 0, 0]
+    result = engine.analyze(
+        request(
+            workspace,
+            made["result_revision"],
+            "analysis.fluid_internal",
+            args,
+        )
+    )
+    output = result["outputs"]["result"]
+    if half_width != 5:
+        assert result["status"] == "failed", result
+        assert result["error"]["stage"] == "meshing"
+        assert "result_artifact_id" not in output
+        assert "diagnostic_artifact_id" in output
+    else:
+        assert result["status"] == "succeeded", result
+        assert output["measurements"]["mesh_adequacy"] == "not_evaluated"
+        with zipfile.ZipFile(engine.artifact(workspace, output["package_artifact_id"])) as package:
+            lines = package.read("inlet.dat").decode().splitlines()
+            assert lines[:2] == ["NMARK= 1", "MARKER_TAG= inlet"]
+            values = np.array([[float(value) for value in line.split()] for line in lines[4:]])
+            assert len(values) == int(lines[2].split("=")[1])
+            assert values.shape[1] == 8
+            x, y, z = values[:, 0], values[:, 1], values[:, 2]
+            assert np.all(x == 0)
+            expected = 2.25 * (1 - ((y - 0.005) / 0.005) ** 2) * (1 - ((z - 0.005) / 0.005) ** 2)
+            assert values[:, 4] == pytest.approx(expected, abs=1e-12)
+            assert values[:, 5:] == pytest.approx(np.tile([1, 0, 0], (len(values), 1)))
+    assert engine.workspace(workspace)["main_revision"] == made["result_revision"]

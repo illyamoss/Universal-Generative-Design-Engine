@@ -103,6 +103,8 @@ class MeshSettings(StrictModel):
     object_id: str
     size_mm: float = Field(gt=0, le=10000, allow_inf_nan=False)
     minimum_quality: float = Field(default=0.01, gt=0, le=1, allow_inf_nan=False)
+    maximum_elements: int = Field(default=100000, ge=1)
+    maximum_nodes: int = Field(default=250000, ge=1)
     unit: Literal["mm"]
 
 
@@ -184,6 +186,27 @@ class ThermalArguments(MeshArguments):
         return self
 
 
+class RectangularInletProfile(StrictModel):
+    """Declared biquadratic boundary data, not a computed fluid solution."""
+
+    kind: Literal["rectangular_biquadratic"] = "rectangular_biquadratic"
+    center_mm: tuple[Finite, Finite, Finite]
+    axis_u: tuple[Finite, Finite, Finite]
+    axis_v: tuple[Finite, Finite, Finite]
+    half_widths_mm: tuple[Positive, Positive]
+
+    @model_validator(mode="after")
+    def orthonormal_frame(self) -> Self:
+        if any(
+            abs(sum(value * value for value in axis) - 1) > 1e-9
+            for axis in (self.axis_u, self.axis_v)
+        ):
+            raise ValueError("Profile axes must be unit vectors")
+        if abs(sum(a * b for a, b in zip(self.axis_u, self.axis_v, strict=True))) > 1e-9:
+            raise ValueError("Profile axes must be orthogonal")
+        return self
+
+
 class FluidBoundary(StrictModel):
     """A planar solver boundary and its condition, when it is an inlet or outlet."""
 
@@ -197,6 +220,7 @@ class FluidBoundary(StrictModel):
     expected_faces: int = Field(default=1, ge=1)
     velocity_m_s: tuple[Finite, Finite, Finite] | None = None
     pressure_pa: Finite | None = None
+    velocity_profile: RectangularInletProfile | None = None
     turbulence_intensity: float = Field(default=0.05, gt=0, lt=1, allow_inf_nan=False)
     turbulent_to_laminar_viscosity_ratio: Positive = 10.0
 
@@ -236,6 +260,33 @@ class FluidBoundary(StrictModel):
             )
             if dot == 0 or cross_squared > dot**2 * 1e-12:
                 raise ValueError("Inlet velocity must be normal to its planar boundary")
+            if self.velocity_profile is not None:
+                profile = self.velocity_profile
+                normal_length = sum(value * value for value in normal) ** 0.5
+                for tangent in (profile.axis_u, profile.axis_v):
+                    if (
+                        abs(sum(a * b for a, b in zip(tangent, normal, strict=True)))
+                        > 1e-9 * normal_length
+                    ):
+                        raise ValueError("Profile axes must be tangent to the inlet plane")
+                if self.axis is not None:
+                    assert self.coordinate_mm is not None
+                    offset = profile.center_mm["xyz".index(self.axis)] - self.coordinate_mm
+                else:
+                    assert self.point_mm is not None
+                    offset = (
+                        sum(
+                            (a - b) * n
+                            for a, b, n in zip(
+                                profile.center_mm, self.point_mm, normal, strict=True
+                            )
+                        )
+                        / normal_length
+                    )
+                if abs(offset) > self.tolerance_mm:
+                    raise ValueError("Profile center must lie on the inlet plane")
+        elif self.velocity_profile is not None:
+            raise ValueError("Velocity profiles require an inlet boundary")
         elif self.role == "outlet" and self.pressure_pa is None:
             raise ValueError("Each outlet requires a pressure_pa")
         elif self.role is None:
@@ -266,8 +317,11 @@ class FluidArguments(MeshSettings):
     turbulence_model: Literal["none", "SA", "SST"] = "none"
     transient: TransientFlow | None = None
     initial_velocity_m_s: tuple[Finite, Finite, Finite] | None = None
+    solver_timeout_seconds: int = Field(default=150, ge=1)
     cfl_number: Positive = 50.0
-    slope_limiter: Literal["NONE", "VENKATAKRISHNAN", "VAN_ALBADA_EDGE", "BARTH_JESPERSEN"] = "NONE"
+    slope_limiter: Literal[
+        "NONE", "VENKATAKRISHNAN", "VENKATAKRISHNAN_WANG", "VAN_ALBADA_EDGE", "BARTH_JESPERSEN"
+    ] = "NONE"
     wall_refinement: WallRefinement | None = Field(
         default=None,
         description="Optional Gmsh isotropic wall refinement; not boundary-layer or y-plus certification.",
@@ -334,6 +388,12 @@ class FluidArguments(MeshSettings):
         if not any(region.role == "outlet" for region in self.regions):
             raise ValueError("Fluid analysis requires at least one outlet")
         inlets = [region for region in self.regions if region.role == "inlet"]
+        if any(region.velocity_profile is not None for region in inlets) and (
+            self.turbulence_model != "none" or self.transient is not None
+        ):
+            raise ValueError(
+                "Velocity profiles are currently qualified only for steady laminar flow"
+            )
         outlets = [region for region in self.regions if region.role == "outlet"]
         if len(inlets) == len(outlets) == 1:
             inlet, outlet = inlets[0], outlets[0]
@@ -345,8 +405,6 @@ class FluidArguments(MeshSettings):
                     raise ValueError(
                         "Inlet velocity must point from the inlet plane toward the outlet"
                     )
-        if self.initial_velocity_m_s is not None and self.transient is None:
-            raise ValueError("initial_velocity_m_s is only meaningful for transient flow")
         return self
 
 

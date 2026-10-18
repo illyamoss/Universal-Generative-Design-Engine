@@ -128,6 +128,12 @@ source revisions and a manufacturing geometry package.
 
 Why it works: it requests flow evidence at named ports and explicitly prevents solver completion from being mistaken for adequacy.
 
+Specify the inlet velocity profile and whether speeds are mean or peak. For a rectangular
+port, the qualified `rectangular_biquadratic` profile has mean speed 4/9 of its peak and
+vanishes at the no-slip walls. Its frame, mesh study, solver settings and numerical limits
+must be explicit; see the [flow qualification contract](specifications/29-analysis-verification.md).
+The engine preserves the supplied boundary conditions and reports inadequate cases.
+
 ### 3. Engineer a lightweight lattice component
 
 ```text

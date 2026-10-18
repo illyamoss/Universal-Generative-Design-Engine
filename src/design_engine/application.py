@@ -1033,6 +1033,12 @@ class Engine:
                 "SU2 discrete adjoints are qualified here only for steady laminar internal flow",
                 operation.id,
             )
+        if any(region.get("velocity_profile") for region in fluid_arguments["regions"]):
+            raise EngineError(
+                "unsupported_operation",
+                "Inlet-profile adjoint derivatives are not qualified",
+                operation.id,
+            )
         verification = fluid_arguments.get("verification")
         mesh_sizes = verification.get("mesh_sizes_mm") if verification else None
         if not mesh_sizes or len(mesh_sizes) < 3:

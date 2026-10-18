@@ -120,6 +120,61 @@ def quantity_evidence(
     }
 
 
+def write_inlet_profiles(mesh, arguments):
+    inlets = [region for region in arguments["regions"] if region["role"] == "inlet"]
+    if not any(region.get("velocity_profile") for region in inlets):
+        return None
+    triangles = mesh.get_cells_type("triangle")
+    physical = mesh.get_cell_data("gmsh:physical", "triangle")
+    wall_nodes = np.unique(triangles[physical == mesh.field_data["wall"][0]])
+    lines = [f"NMARK= {len(inlets)}"]
+    evidence = {}
+    coordinate_tolerance = 1e-8  # Dimensionless tolerance for CAD/frame roundoff.
+    for region in inlets:
+        nodes = np.unique(triangles[physical == mesh.field_data[region["name"]][0]])
+        if len(nodes) == 0:
+            raise ValueError("Inlet profile has no native boundary nodes")
+        points = mesh.points[nodes]
+        velocity = np.asarray(region["velocity_m_s"], dtype=float)
+        magnitude = float(np.linalg.norm(velocity))
+        if not math.isfinite(magnitude) or magnitude <= 0:
+            raise ValueError("Inlet profile requires a finite nonzero speed")
+        direction = velocity / magnitude
+        scale = np.ones(len(nodes))
+        profile = region.get("velocity_profile")
+        if profile:
+            relative = points * 1000 - np.asarray(profile["center_mm"])
+            u = relative @ np.asarray(profile["axis_u"]) / profile["half_widths_mm"][0]
+            v = relative @ np.asarray(profile["axis_v"]) / profile["half_widths_mm"][1]
+            if np.any(np.abs(u) > 1 + coordinate_tolerance) or np.any(
+                np.abs(v) > 1 + coordinate_tolerance
+            ):
+                raise ValueError("Inlet nodes lie outside the declared rectangular profile")
+            scale = np.polynomial.polynomial.polyval2d(u, v, [[1, 0, -1], [0, 0, 0], [-1, 0, 1]])
+            if not np.isfinite(scale).all() or np.any(scale < -coordinate_tolerance):
+                raise ValueError("Inlet profile produced invalid velocity scales")
+            if np.any(np.abs(scale[np.isin(nodes, wall_nodes)]) > coordinate_tolerance):
+                raise ValueError(
+                    "Inlet profile must be zero where the inlet meets the no-slip wall"
+                )
+            scale = np.maximum(scale, 0)
+        lines.extend([f"MARKER_TAG= {region['name']}", f"NROW= {len(nodes)}", "NCOL= 8"])
+        for point, factor in zip(points, scale, strict=True):
+            values = [*point, 0.0, magnitude * factor, *direction]
+            lines.append(" ".join(f"{value:.16g}" for value in values))
+        evidence[region["name"]] = {
+            "node_count": len(nodes),
+            "peak_velocity_m_s": velocity.tolist(),
+            "profile": profile,
+        }
+    Path("inlet.dat").write_text("\n".join(lines) + "\n")
+    return {
+        "artifact": "inlet.dat",
+        "method": "SU2 native inlet-profile file; NumPy biquadratic boundary data",
+        "inlets": evidence,
+    }
+
+
 def mesh_geometry(arguments, fluid=False):
     gmsh.initialize()
     try:
@@ -265,7 +320,9 @@ def mesh_geometry(arguments, fluid=False):
             )
         count = len(elements[0])
         nodes, _, _ = gmsh.model.mesh.getNodes()
-        if count > 100000 or len(nodes) > 250000:
+        if count > arguments.get("maximum_elements", 100000) or len(nodes) > arguments.get(
+            "maximum_nodes", 250000
+        ):
             raise ValueError("Analysis mesh exceeds element/node budget")
         quality = gmsh.model.mesh.getElementQualities(elements[0], "minSICN")
         determinant = gmsh.model.mesh.getElementQualities(elements[0], "minDetJac")
@@ -286,6 +343,10 @@ def mesh_geometry(arguments, fluid=False):
             gmsh.write("mesh_raw.inp")
         metadata = {
             "node_count": len(nodes),
+            "budgets": {
+                "maximum_elements": arguments.get("maximum_elements", 100000),
+                "maximum_nodes": arguments.get("maximum_nodes", 250000),
+            },
             "element_count": count,
             "element_type": "tetra4" if fluid else "tetra10",
             "minimum_quality": float(min(quality)),
@@ -298,6 +359,7 @@ def mesh_geometry(arguments, fluid=False):
         gmsh.finalize()
     if fluid:
         raw = meshio.read("mesh.msh")
+        metadata["inlet_profiles"] = write_inlet_profiles(raw, arguments)
         cells = [cell for cell in raw.cells if cell.type == "tetra"]
         if sum(len(cell.data) for cell in cells) != count:
             raise ValueError("Library mesh conversion changed the fluid volume element count")
@@ -499,12 +561,14 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_drag_objective=False):
         "CONV_FILENAME= history",
         "SOLUTION_FILENAME= flow",
         "VOLUME_FILENAME= flow",
-        f"OUTPUT_WRT_FREQ= {arguments['maximum_iterations'] if wall_drag_objective and not transient else 1}",
+        f"OUTPUT_WRT_FREQ= {arguments['maximum_iterations'] if not transient else 1}",
         "WRT_VOLUME_OVERWRITE= YES",
         "OUTPUT_FILES= ( RESTART, PARAVIEW_ASCII, CSV )"
         if adjoint_ready
         else "OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )",
     ]
+    if any(region.get("velocity_profile") for region in inlets):
+        configuration.extend(["SPECIFIED_INLET_PROFILE= YES", "INLET_FILENAME= inlet.dat"])
     if adjoint_ready:
         configuration.append("RESTART_FILENAME= flow_restart")
     if turbulence_model != "none":
@@ -534,14 +598,19 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_drag_objective=False):
             ["SU2_CFD", "analysis.cfg"],
             text=True,
             capture_output=True,
-            timeout=150,
+            timeout=arguments.get("solver_timeout_seconds", 150),
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
         stdout, stderr = exc.stdout or b"", exc.stderr or b""
         stdout = stdout.decode(errors="replace") if isinstance(stdout, bytes) else stdout
         stderr = stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr
-        Path("solver.log").write_text(stdout + "\n" + stderr + "\nSU2 exceeded 150 seconds")
+        Path("solver.log").write_text(
+            stdout
+            + "\n"
+            + stderr
+            + f"\nSU2 exceeded {arguments.get('solver_timeout_seconds', 150)} seconds"
+        )
         raise
     log = process.stdout + "\n" + process.stderr
     Path("solver.log").write_text(log)
@@ -726,6 +795,7 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_drag_objective=False):
         "residual_target_log10": target,
         "spatial_order": arguments.get("spatial_order", 2),
         "gradient_method": arguments.get("gradient_method", "GREEN_GAUSS"),
+        "solver_timeout_seconds": arguments.get("solver_timeout_seconds", 150),
         "wall_refinement": arguments.get("wall_refinement"),
         "step_final_log10_residuals": step_residuals,
         "conservation": conservation,

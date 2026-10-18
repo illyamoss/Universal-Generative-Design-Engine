@@ -312,3 +312,85 @@ def test_explicit_flow_gradient_and_wall_sizing_contract(method):
 def test_flow_mesh_controls_reject_invalid_requests(change):
     with pytest.raises(ValidationError):
         FluidArguments.model_validate({**fluid_arguments(), **change})
+
+
+def test_steady_profile_and_resource_budgets_are_explicit():
+    data = fluid_arguments()
+    data["regions"][0]["velocity_profile"] = {
+        "center_mm": [0, 5, 5],
+        "axis_u": [0, 1, 0],
+        "axis_v": [0, 0, 1],
+        "half_widths_mm": [5, 5],
+    }
+    arguments = FluidArguments.model_validate(
+        {
+            **data,
+            "initial_velocity_m_s": [0, 0, 0],
+            "maximum_elements": 600000,
+            "maximum_nodes": 300000,
+            "solver_timeout_seconds": 480,
+            "slope_limiter": "VENKATAKRISHNAN_WANG",
+        }
+    )
+    assert arguments.regions[0].velocity_profile.center_mm == (0, 5, 5)
+    assert arguments.initial_velocity_m_s == (0, 0, 0)
+    assert arguments.maximum_elements == 600000
+    assert arguments.maximum_nodes == 300000
+    assert arguments.solver_timeout_seconds == 480
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"center_mm": [1, 5, 5]},
+        {"axis_u": [1, 0, 0]},
+        {"axis_u": [0, 2, 0]},
+        {"axis_v": [0, 1, 0]},
+        {"half_widths_mm": [0, 5]},
+        {"center_mm": [0, float("nan"), 5]},
+    ],
+)
+def test_velocity_profiles_reject_incompatible_frames(change):
+    data = fluid_arguments()
+    data["regions"][0]["velocity_profile"] = {
+        "center_mm": [0, 5, 5],
+        "axis_u": [0, 1, 0],
+        "axis_v": [0, 0, 1],
+        "half_widths_mm": [5, 5],
+        **change,
+    }
+    with pytest.raises(ValidationError):
+        FluidArguments.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"maximum_elements": 0},
+        {"maximum_nodes": -1},
+        {"solver_timeout_seconds": 0},
+        {"solver_timeout_seconds": 1.5},
+    ],
+)
+def test_analysis_resource_budgets_require_positive_integers(change):
+    with pytest.raises(ValidationError):
+        FluidArguments.model_validate({**fluid_arguments(), **change})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"turbulence_model": "SA"},
+        {"transient": {"time_step_s": 0.001, "time_steps": 2, "inner_iterations": 100}},
+    ],
+)
+def test_unqualified_profile_solver_combinations_are_rejected(change):
+    data = fluid_arguments()
+    data["regions"][0]["velocity_profile"] = {
+        "center_mm": [0, 5, 5],
+        "axis_u": [0, 1, 0],
+        "axis_v": [0, 0, 1],
+        "half_widths_mm": [5, 5],
+    }
+    with pytest.raises(ValidationError, match="steady laminar"):
+        FluidArguments.model_validate({**data, **change})

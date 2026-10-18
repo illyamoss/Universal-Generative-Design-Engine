@@ -76,9 +76,14 @@ run; passing a mesh-quality test does not prove solution accuracy. No automatic 
 approval is inferred from convergence. Results pin source revision and settings; edits
 never retarget historical evidence. Publication/replay reuse existing transactions.
 
-Bound meshes to 100,000 volume elements and 250,000 nodes; native tasks to 180 seconds,
-2 CPUs and 2 GiB. Mesh size and thresholds are explicit. Unsupported requests fail before
-misleading output. Solver failure retains diagnostics without publishing partial success.
+Mesh requests declare positive integer `maximum_elements` and `maximum_nodes`, defaulting
+to 100,000 and 250,000. Fluid requests declare `solver_timeout_seconds`, defaulting to 150;
+the containing native task has at least 30 seconds additional preparation time (180 by
+default). Requested limits are retained in evidence. The container and supervising process
+use the same selected deadline; cancellation remains active throughout. Native workers
+retain 2 CPUs and 2 GiB; increasing a mesh budget does not guarantee a mesh fits memory.
+Adjoint tasks retain their existing additional stage allowance. Mesh size and thresholds
+are explicit. Unsupported requests fail before misleading output. Solver failure retains diagnostics without publishing partial success.
 
 ## Acceptance
 

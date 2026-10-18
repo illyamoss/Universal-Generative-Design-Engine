@@ -12,7 +12,7 @@ The nested analysis must explicitly request at least three decreasing mesh sizes
 
 The direct and adjoint pressure and three velocity residuals must all meet the declared residual target. Candidate and confirmation runs preserve the nested analysis balance tolerances; the default remains 1%. The workflow qualification fixture explicitly uses 5% balance tolerance and 12% successive drag-change tolerance; it does not establish adequacy at the stricter production defaults (1% balance, 5% drag change). Each design must meet its own requested tolerances. Deformed tetrahedral quality and Jacobians are checked through Gmsh. Drag is normalized using the initial objective for SLSQP, identical displacement requests are cached, and the evaluation budget counts unique native candidates. A missing/nonfinite gradient terminates the driver without supplying a zero derivative; its failure and any feasible incumbent remain visible.
 
-This is an SU2 mesh-shape parameterization, not a derivative of arbitrary OpenCASCADE feature parameters. The source revision remains unchanged. A confirmed result includes the deformed solver mesh and SU2 evidence; it is not represented as a modified STEP solid. Turbulent, transient, constrained, CalculiX and general CAD-parameter adjoints remain unsupported until separately qualified.
+This is an SU2 mesh-shape parameterization, not a derivative of arbitrary OpenCASCADE feature parameters. The source revision remains unchanged. A confirmed result includes the deformed solver mesh and SU2 evidence; it is not represented as a modified STEP solid. Turbulent, transient, constrained, inlet-profile, CalculiX and general CAD-parameter adjoints remain unsupported until separately qualified.
 
 ## Candidate lifecycle and evidence
 

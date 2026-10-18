@@ -144,3 +144,79 @@ The affected analysis, optimization, contract, verification and job/recovery sui
 locally with required native dependencies: 99 tests in 571.50 seconds. Ruff formatting,
 lint, strict mypy and whitespace checks pass. Viewer code is unchanged; browser/build
 checks were not repeated. These local results do not imply remote CI passed.
+
+
+## Qualified smooth-inlet branching flow · 2026-10-18
+
+The initial abrupt uniform-inlet/coarse-mesh branch fixture remains a rejection case.
+A second qualification uses the same angled CAD passage and fluid properties with a
+wall-compatible declared inlet profile. It does not silently replace the user's boundary
+conditions. Arbitrary branching designs still require their own evidence.
+
+`FluidBoundary.velocity_profile` optionally declares a `rectangular_biquadratic` profile:
+
+```json
+{
+  "velocity_m_s": [2.25, 0, 0],
+  "velocity_profile": {
+    "center_mm": [0, 5, 5],
+    "axis_u": [0, 1, 0],
+    "axis_v": [0, 0, 1],
+    "half_widths_mm": [5, 5]
+  }
+}
+```
+
+The velocity vector is the **peak** vector when a profile is supplied. The declared scale
+is `(1-u²)(1-v²)` in the normalized rectangular frame; its area mean is 4/9 of the peak.
+This example therefore has mean speed 1 m/s and prescribed volume flow 1e-4 m³/s through
+a 10 mm square. This is boundary data, not an engine-computed fluid solution. NumPy's
+polynomial evaluator samples it at Gmsh's actual inlet nodes; SU2's native `inlet.dat`
+reader applies the resulting data. Each mesh regenerates its own coordinate-matched input.
+
+Profile axes must be orthonormal and tangent to the selected plane; the center must lie
+on that plane. Selected inlet nodes must fit the profile's declared rectangle, and the
+profile must vanish where the inlet meets the no-slip wall (dimensionless roundoff
+tolerance 1e-8). Invalid frames fail validation; geometry/profile incompatibility fails
+meshing with diagnostic artifacts and no partial result. When any inlet uses a profile,
+the native file also retains the declared uniform data for other inlets. Profile inputs,
+sampling metadata, exact worker source and native file remain in the checksummed package.
+The qualified profile scope is steady laminar flow; turbulent/transient profile requests
+and profile-based adjoint derivatives reject explicitly pending their own qualification.
+Existing uniform-boundary turbulent/transient and FFD-adjoint support is unchanged.
+
+The native SU2 `VENKATAKRISHNAN_WANG` limiter is explicitly selectable. A steady initial
+velocity is also selectable through the existing `initial_velocity_m_s`; it is an initial
+guess, not a boundary condition. The qualification uses second-order FDS, Green–Gauss,
+Wang limiting, initial velocity [1,0,0] m/s, CFL 500, residual target -12 and 2,500 maximum
+iterations. It requests meshes [0.75,0.65,0.55] mm, 600,000 elements and a 480-second solver
+budget. Node, CPU, memory and aggregate evidence limits remain enforced. These settings
+are explicit; there is no automatic solver tuning, tolerance relaxation or method fallback.
+The ordinary default residual target remains -8. Small SI flow rates can require a
+stricter absolute native residual target; residual convergence alone remains insufficient.
+
+Steady runs write volume fields at their final solution instead of overwriting large
+volume files every iteration; native history still retains iterations and final fields
+remain mandatory. Transient output still writes every physical step for temporal evidence.
+
+Acceptance requires all three levels to converge at -12, pass the unchanged 1% mass
+balance limit, and pass both final pressure-peak and velocity-peak changes at the unchanged
+2% default. Independently integrated VTK port fluxes must match native SU2 marker integrals;
+the inlet also matches the analytic 1e-4 kg/s profile flow within 1% for density 1 kg/m³.
+Frames, unsupported combinations, file values, invalid resource budgets and incompatible
+wall profiles have explicit rejection/recovery tests. The original inadequate case must
+continue to fail adequacy. A numerical pass remains scoped to its supplied quantities,
+not a global error bound or engineering approval.
+
+Local three-mesh evidence: mass imbalances 0.1270%, 0.0260%, 0.0393%; pressure maxima
+49.07994, 48.62466, 48.22812 Pa (successive changes 0.9276%, 0.8155%); velocity maxima
+2.28883, 2.27212, 2.27333 m/s (changes 0.7302%, 0.0531%). All selected numerical checks pass.
+The final native acceptance rerun passed in 854.76 seconds and reproduced these values.
+The affected native analysis/optimization/job regression run passed 99 tests; additional
+checks passed 60 contract/verification tests, three native inlet-profile value/recovery
+cases and the profile-adjoint rejection case. Ruff formatting/linting and strict mypy
+passed. Viewer and unrelated native geometry suites were not rerun for this slice.
+
+Native data format and limiter behavior follow the pinned
+[SU2 configuration template](https://github.com/su2code/SU2/blob/v8.5.0/config_template.cfg)
+and [native inlet data handling](https://github.com/su2code/SU2/blob/v8.5.0/SU2_CFD/include/solvers/CFVMFlowSolverBase.inl).

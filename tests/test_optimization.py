@@ -537,3 +537,73 @@ def test_queued_openmdao_sweep_rebuilds_geometry_and_publishes_confirmed_evidenc
     assert report["evaluations"][1]["quantities"]["tip_x"]["value"] == pytest.approx(25e-6, rel=0.2)
     assert engine.workspace(workspace)["main_revision"] == source_revision
     assert store.get(workspace, job["job_id"])["state"] == "succeeded"
+
+
+@pytest.mark.usefixtures("native_python")
+def test_inlet_profile_adjoints_reject_before_native_dispatch(tmp_path):
+    from test_inspection import box
+
+    from design_engine.application import EngineError
+
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    identity = made["outputs"]["duct"]["object_id"]
+    fluid = internal_fluid(identity)
+    fluid["regions"][0]["velocity_profile"] = {
+        "center_mm": [0, 5, 5],
+        "axis_u": [0, 1, 0],
+        "axis_v": [0, 0, 1],
+        "half_widths_mm": [5, 5],
+    }
+    request = AnalysisRequest.model_validate(
+        {
+            "workspace_id": workspace,
+            "source_revision": made["result_revision"],
+            "idempotency_key": "unqualified-profile-adjoint",
+            "operation": {
+                "id": "adjoint",
+                "name": "optimization.adjoint",
+                "arguments": {
+                    "object_id": identity,
+                    "analysis": {"name": "analysis.fluid_internal", "arguments": fluid},
+                    "objective": {"quantity": "DRAG"},
+                    "ffd_box": {
+                        "degree": [2, 2, 2],
+                        "corners_m": [
+                            [0, 0, 0],
+                            [1, 0, 0],
+                            [1, 1, 0],
+                            [0, 1, 0],
+                            [0, 0, 1],
+                            [1, 0, 1],
+                            [1, 1, 1],
+                            [0, 1, 1],
+                        ],
+                    },
+                    "variables": [
+                        {
+                            "name": "bend",
+                            "control_point": [1, 0, 1],
+                            "direction": [0, 1, 0],
+                            "lower_m": -0.001,
+                            "upper_m": 0.001,
+                            "initial_m": 0,
+                        }
+                    ],
+                },
+            },
+        }
+    )
+    payload = request.model_dump(mode="json")
+    store = JobStore(engine.database)
+    job, _ = store.create(
+        payload, hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    )
+    claim = store.claim(workspace, job["job_id"])
+    assert claim is not None
+    with pytest.raises(
+        EngineError, match="Inlet-profile adjoint derivatives are not qualified"
+    ) as failure:
+        engine.analyze(request, _job=(job["job_id"], claim[0]))
+    assert failure.value.code == "unsupported_operation"
+    assert engine.workspace(workspace)["main_revision"] == made["result_revision"]

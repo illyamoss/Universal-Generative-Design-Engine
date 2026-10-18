@@ -203,6 +203,16 @@ def _run_single(
     repository = Path(__file__).resolve().parents[3]
     # Execute the exact script retained as evidence, even if a deployment updates
     # the repository while a solver is running. It is immutable for this run.
+    request = json.loads((directory / "request.json").read_text())
+    if request["name"] == "analysis.fluid_internal":
+        timeout_seconds = max(
+            timeout_seconds, request["arguments"].get("solver_timeout_seconds", 150) + 30
+        )
+    elif request["name"] == "optimization.adjoint":
+        timeout_seconds = max(
+            timeout_seconds,
+            request["arguments"]["analysis"].get("solver_timeout_seconds", 150) + 450,
+        )
     worker = directory / "worker_source"
     worker.mkdir()
     shutil.copyfile(repository / "worker-envs/analysis/worker.py", worker / "worker.py")
@@ -237,7 +247,13 @@ def _run_single(
         f"type=bind,src={worker},dst=/worker,readonly",
         "--mount",
         f"type=bind,src={directory.resolve()},dst=/work",
+        "--entrypoint",
+        "/usr/bin/timeout",
         image,
+        "--signal=KILL",
+        str(timeout_seconds),
+        "/opt/analysis/bin/python",
+        "/worker/worker.py",
     ]
     if job_id:
         command[2:2] = ["--label", "ugde.job_id=" + job_id]
