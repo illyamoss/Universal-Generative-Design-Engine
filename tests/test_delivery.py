@@ -92,8 +92,16 @@ def test_real_exports_and_dependency_packages(tmp_path: Path, format: str):
     [
         ({}, "pass"),
         ({"build_volume": [5, 100, 100]}, "fail"),
-        ({"minimum_wall": 1}, "not_evaluated"),
-        ({"require_tool_access": True}, "not_evaluated"),
+        ({"minimum_wall": 1}, "pass"),
+        (
+            {
+                "process": "cnc_milling",
+                "tool_diameter_mm": 2,
+                "tool_access_length_mm": 12,
+                "tool_axes": [[0, 0, 1]],
+            },
+            "fail",
+        ),
         ({"pose": {"origin": [0, 0, 5]}}, "fail"),
     ],
 )
@@ -107,6 +115,113 @@ def test_profile_findings_and_unknown_coverage(tmp_path, overrides, status):
     assert measurements["status"] == status
     assert measurements["objects"][0]["findings"]["closure"]["status"] == "pass"
     assert engine.deliver(req) == result
+
+
+def test_minimum_wall_screen_reports_a_known_box_thickness_and_sampling_coverage():
+    from design_engine.workers.delivery import minimum_wall_finding
+
+    profile_data = {
+        "sampling_limit": 2048,
+        "minimum_wall": 9,
+    }
+    solid = trimesh.creation.box(extents=[10, 20, 30])
+    finding = minimum_wall_finding(solid, profile_data)
+    assert finding["status"] == "pass"
+    assert finding["minimum_sampled_wall_mm"] == pytest.approx(10)
+    assert finding["sample_coverage"] == 1
+
+    too_thick = minimum_wall_finding(solid, {**profile_data, "minimum_wall": 11})
+    assert too_thick["status"] == "fail"
+
+    finely_tessellated = solid.subdivide()
+    sampled = minimum_wall_finding(
+        finely_tessellated,
+        {**profile_data, "sampling_limit": 16},
+    )
+    assert sampled["status"] == "not_evaluated"
+    assert sampled["sampled_face_count"] == 16
+    assert sampled["sample_coverage"] < 1
+
+    open_solid = solid.copy()
+    open_solid.update_faces(range(len(open_solid.faces) - 1))
+    assert minimum_wall_finding(open_solid, profile_data)["status"] == "not_evaluated"
+
+
+def test_cnc_tool_access_uses_declared_tool_diameter_to_screen_a_pocket():
+    from design_engine.workers.delivery import manufacturing, tool_access_finding
+
+    blank = trimesh.creation.box(
+        extents=[30, 30, 20],
+        transform=trimesh.transformations.translation_matrix([0, 0, 10]),
+    )
+    pocket_tool = trimesh.creation.box(
+        extents=[4, 4, 12],
+        transform=trimesh.transformations.translation_matrix([0, 0, 16]),
+    )
+    pocket = trimesh.boolean.difference([blank, pocket_tool], engine="manifold")
+    assert pocket.is_watertight
+    base_profile = {
+        "process": "cnc_milling",
+        "pose": {"origin": [0, 0, 0], "axis": [0, 0, 1], "angle_deg": 0},
+        "contact_tolerance": 0.01,
+        "build_volume": [100, 100, 100],
+        "tool_axes": [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
+        "tool_circumferential_samples": 8,
+        "tool_access_length_mm": 2,
+        "sampling_limit": 2048,
+        "minimum_wall": None,
+        "maximum_overhang_deg": None,
+        "require_tool_access": True,
+    }
+    fits = manufacturing(pocket, {**base_profile, "tool_diameter_mm": 2})
+    collides = manufacturing(pocket, {**base_profile, "tool_diameter_mm": 6})
+    assert fits["findings"]["tool_access"]["status"] == "pass"
+    assert collides["findings"]["tool_access"]["status"] == "fail"
+    assert collides["findings"]["tool_access"]["inaccessible_sample_count"] > 0
+    assert "not a toolpath" in collides["findings"]["tool_access"]["limitations"]
+
+    open_pocket = pocket.copy()
+    open_pocket.update_faces(range(len(open_pocket.faces) - 1))
+    unknown = tool_access_finding(open_pocket, {**base_profile, "tool_diameter_mm": 2})
+    assert unknown["status"] == "not_evaluated"
+
+
+@pytest.mark.parametrize(
+    ("process", "overhang"),
+    [("sla", 35), ("sls", 50), ("metal_powder_bed", 40)],
+)
+def test_additive_process_profiles_require_their_declared_overhang(process, overhang):
+    from pydantic import ValidationError
+
+    from design_engine.delivery_contracts import ManufacturingProfile
+
+    valid = ManufacturingProfile.model_validate(
+        profile(process=process, maximum_overhang_deg=overhang)
+    )
+    assert valid.maximum_overhang_deg == overhang
+    with pytest.raises(ValidationError, match="explicit overhang limit"):
+        ManufacturingProfile.model_validate(profile(process=process))
+
+
+def test_cnc_profile_requires_bounded_unit_axes_and_explicit_cutter():
+    from pydantic import ValidationError
+
+    from design_engine.delivery_contracts import ManufacturingProfile
+
+    data = profile(
+        process="cnc_milling",
+        tool_diameter_mm=4,
+        tool_access_length_mm=12,
+        tool_axes=[[0, 0, 1]],
+    )
+    assert ManufacturingProfile.model_validate(data).require_tool_access
+    assert ManufacturingProfile.model_validate(profile()).maximum_overhang_deg == 45
+    with pytest.raises(ValidationError, match="unit vector"):
+        ManufacturingProfile.model_validate({**data, "tool_axes": [[0, 0, 0.9]]})
+    with pytest.raises(ValidationError):
+        ManufacturingProfile.model_validate({**data, "tool_axes": [[0, 0, float("nan")]]})
+    with pytest.raises(ValidationError, match="access length"):
+        ManufacturingProfile.model_validate({**data, "tool_access_length_mm": None})
 
 
 def test_failure_recovery_scope_and_protocol(tmp_path, monkeypatch):

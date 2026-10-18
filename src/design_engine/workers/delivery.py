@@ -9,8 +9,134 @@ from typing import Any
 import numpy as np
 import trimesh
 
+from design_engine.delivery_contracts import MAX_MANUFACTURING_RAY_TESTS
+
 # Absorb floating-point noise in library-derived normals at the profile boundary.
 ANGLE_TOLERANCE_DEG = 1e-6
+MACHINING_NORMAL_TOLERANCE = 1e-8
+
+
+def sampled_faces(mesh: trimesh.Trimesh, limit: int) -> np.ndarray:
+    if len(mesh.faces) <= limit:
+        return np.arange(len(mesh.faces))
+    return np.linspace(0, len(mesh.faces) - 1, limit, dtype=np.int64)
+
+
+def minimum_wall_finding(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[str, Any]:
+    if not mesh.is_watertight:
+        return {
+            "status": "not_evaluated",
+            "reason": "Minimum wall requires a watertight solid mesh",
+        }
+    indices = sampled_faces(mesh, profile["sampling_limit"])
+    # Trimesh does not provide a typed signature for this proximity helper.
+    thickness = trimesh.proximity.thickness(  # type: ignore[no-untyped-call]
+        mesh,
+        mesh.triangles_center[indices],
+        normals=mesh.face_normals[indices],
+        method="ray",
+    )
+    if not np.isfinite(thickness).all() or np.any(thickness <= 0):
+        return {
+            "status": "not_evaluated",
+            "reason": "Trimesh did not return finite positive thickness at every sample",
+        }
+    minimum = float(thickness.min())
+    complete = len(indices) == len(mesh.faces)
+    limit = profile["minimum_wall"]
+    return {
+        "status": "fail" if minimum < limit else "pass" if complete else "not_evaluated",
+        "minimum_sampled_wall_mm": minimum,
+        "required_minimum_mm": limit,
+        "sampled_face_count": len(indices),
+        "total_face_count": len(mesh.faces),
+        "sample_coverage": len(indices) / len(mesh.faces),
+        "sampling": "all triangle centroids" if complete else "uniform triangle-index samples",
+        "method": "Trimesh 5.1.1 inward normal-ray thickness",
+        "limitations": "Discrete face-centroid samples; not a continuous analytic minimum or a bound below the source tessellation resolution",
+    }
+
+
+def tool_access_finding(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[str, Any]:
+    if not mesh.is_watertight:
+        return {
+            "status": "not_evaluated",
+            "reason": "CNC access requires a watertight solid mesh",
+        }
+    indices = sampled_faces(mesh, profile["sampling_limit"])
+    points = mesh.triangles_center[indices]
+    normals = mesh.face_normals[indices]
+    accessible = np.zeros(len(indices), dtype=bool)
+    radius = profile["tool_diameter_mm"] / 2
+    access_length = profile["tool_access_length_mm"]
+    clearance = min(
+        max(radius * 1e-6, min(profile["contact_tolerance"], radius * 1e-3)),
+        access_length * 1e-3,
+    )
+    angles = np.arange(profile["tool_circumferential_samples"]) * (
+        2 * np.pi / profile["tool_circumferential_samples"]
+    )
+
+    for axis_tuple in profile["tool_axes"]:
+        axis = np.asarray(axis_tuple, dtype=float)
+        candidates = np.flatnonzero(normals @ axis > MACHINING_NORMAL_TOLERANCE)
+        if len(candidates) == 0:
+            continue
+        reference = np.array([1.0, 0.0, 0.0])
+        if abs(float(axis @ reference)) > 0.9:
+            reference = np.array([0.0, 1.0, 0.0])
+        basis_u = np.cross(axis, reference)
+        basis_u /= np.linalg.norm(basis_u)
+        basis_v = np.cross(axis, basis_u)
+        ring = np.cos(angles)[:, None] * basis_u + np.sin(angles)[:, None] * basis_v
+        cutter_samples = np.concatenate((np.zeros((1, 3)), ring * (radius * 0.5), ring * radius))
+        origins = (
+            points[candidates, None, :]
+            + axis[None, None, :] * clearance
+            + cutter_samples[None, :, :]
+        ).reshape(-1, 3)
+        directions = np.broadcast_to(axis, origins.shape)
+        inside = mesh.contains(origins)
+        hit_locations, hit_rays, _ = mesh.ray.intersects_location(
+            origins,
+            directions,
+            multiple_hits=False,
+        )
+        blocked_rays = np.zeros(len(origins), dtype=bool)
+        if len(hit_rays):
+            hit_distances = np.einsum(
+                "ij,ij->i",
+                hit_locations - origins[hit_rays],
+                directions[hit_rays],
+            )
+            blocked_rays[hit_rays[hit_distances <= access_length - clearance]] = True
+        collisions = (inside | blocked_rays).reshape(len(candidates), -1)
+        clear = ~collisions.any(axis=1)
+        accessible[candidates[clear]] = True
+
+    blocked = np.flatnonzero(~accessible)
+    complete = len(indices) == len(mesh.faces)
+    radial_sampling = (
+        f"centerline and two {profile['tool_circumferential_samples']}-point cutter radii"
+    )
+    return {
+        "status": "fail" if len(blocked) else "pass" if complete else "not_evaluated",
+        "tool_diameter_mm": profile["tool_diameter_mm"],
+        "tool_access_length_mm": access_length,
+        "tool_axes": profile["tool_axes"],
+        "accessible_sample_count": int(accessible.sum()),
+        "inaccessible_sample_count": len(blocked),
+        "inaccessible_face_indices": indices[blocked[:1000]].tolist(),
+        "indices_truncated": len(blocked) > 1000,
+        "sampled_face_count": len(indices),
+        "total_face_count": len(mesh.faces),
+        "sample_coverage": len(indices) / len(mesh.faces),
+        "sampling": f"all triangle centroids with {radial_sampling}"
+        if complete
+        else f"uniform triangle-index samples with {radial_sampling}",
+        "method": "Trimesh 5.1.1 point containment and finite ray intersector with a cylindrical cutter envelope",
+        "limitations": "Discrete face, radial and axial sampling for declared tool axes; not a toolpath, holder, fixture, machine-kinematic, cutting-force or continuous collision simulation",
+    }
 
 
 def manufacturing(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[str, Any]:
@@ -22,17 +148,12 @@ def manufacturing(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[str, A
     mesh = mesh.copy()
     mesh.apply_transform(transform)
     tolerance = profile["contact_tolerance"]
-    overhang = np.degrees(np.arcsin(np.clip(-mesh.face_normals[:, 2], 0, 1)))
-    heights = mesh.vertices[mesh.faces, 2]
-    on_bed = np.max(np.abs(heights), axis=1) <= tolerance
-    affected = np.flatnonzero(
-        (overhang > profile["maximum_overhang_deg"] + ANGLE_TOLERANCE_DEG) & ~on_bed
-    )
+    process = profile["process"]
     in_envelope = bool(
         np.all(mesh.bounds[0] >= -tolerance)
         and np.all(mesh.bounds[1] <= np.array(profile["build_volume"]) + tolerance)
     )
-    findings = {
+    findings: dict[str, Any] = {
         "closure": {
             "status": "pass" if mesh.is_watertight and mesh.is_winding_consistent else "fail",
             "method": "trimesh topology queries",
@@ -41,25 +162,32 @@ def manufacturing(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[str, A
             "status": "pass" if in_envelope else "fail",
             "bounds_mm": mesh.bounds.tolist(),
         },
-        "unsupported_overhang": {
-            "status": "fail" if len(affected) else "pass",
-            "affected_triangle_count": len(affected),
-            "affected_triangle_indices": affected[:1000].tolist(),
-            "indices_truncated": len(affected) > 1000,
-            "area_mm2": float(mesh.area_faces[affected].sum()),
-            "coverage": "all triangles; bed contacts excluded; no supports assumed",
-        },
     }
+    if process in {"fdm", "sla", "sls", "metal_powder_bed"}:
+        if profile["maximum_overhang_deg"] is None:
+            findings["unsupported_overhang"] = {
+                "status": "not_evaluated",
+                "reason": "This additive profile does not declare an overhang limit",
+            }
+        else:
+            overhang = np.degrees(np.arcsin(np.clip(-mesh.face_normals[:, 2], 0, 1)))
+            heights = mesh.vertices[mesh.faces, 2]
+            on_bed = np.max(np.abs(heights), axis=1) <= tolerance
+            affected = np.flatnonzero(
+                (overhang > profile["maximum_overhang_deg"] + ANGLE_TOLERANCE_DEG) & ~on_bed
+            )
+            findings["unsupported_overhang"] = {
+                "status": "fail" if len(affected) else "pass",
+                "affected_triangle_count": len(affected),
+                "affected_triangle_indices": affected[:1000].tolist(),
+                "indices_truncated": len(affected) > 1000,
+                "area_mm2": float(mesh.area_faces[affected].sum()),
+                "coverage": "all triangles; bed contacts excluded; no supports assumed",
+            }
     if profile["minimum_wall"] is not None:
-        findings["minimum_wall"] = {
-            "status": "not_evaluated",
-            "reason": "No qualified global minimum-wall evaluator is installed",
-        }
+        findings["minimum_wall"] = minimum_wall_finding(mesh, profile)
     if profile["require_tool_access"]:
-        findings["tool_access"] = {
-            "status": "not_evaluated",
-            "reason": "No qualified toolpath/access evaluator is installed",
-        }
+        findings["tool_access"] = tool_access_finding(mesh, profile)
     statuses = [finding["status"] for finding in findings.values()]
     return {
         "status": "fail"
@@ -68,6 +196,7 @@ def manufacturing(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[str, A
         if "not_evaluated" in statuses
         else "pass",
         "findings": findings,
+        "scope": "Declared process rules only; sampled geometry does not certify complete process capability",
     }
 
 
@@ -102,9 +231,20 @@ def main() -> None:
         },
     }
     if request["name"] == "manufacturing.check":
+        profile = arguments["profile"]
+        if profile["process"] == "cnc_milling":
+            ray_budget = sum(
+                min(len(mesh.faces), profile["sampling_limit"])
+                * len(profile["tool_axes"])
+                * (2 * profile["tool_circumferential_samples"] + 1)
+                for _, mesh in meshes
+            )
+            if ray_budget > MAX_MANUFACTURING_RAY_TESTS:
+                raise ValueError(
+                    f"CNC scene exceeds the {MAX_MANUFACTURING_RAY_TESTS}-ray evaluation budget; reduce sampling or selected objects"
+                )
         results = [
-            {"object_id": identity, **manufacturing(mesh, arguments["profile"])}
-            for identity, mesh in meshes
+            {"object_id": identity, **manufacturing(mesh, profile)} for identity, mesh in meshes
         ]
         statuses = [item["status"] for item in results]
         result.update(
@@ -114,7 +254,7 @@ def main() -> None:
             else "not_evaluated"
             if "not_evaluated" in statuses
             else "pass",
-            profile=arguments["profile"],
+            profile=profile,
         )
     else:
         format = arguments["format"]

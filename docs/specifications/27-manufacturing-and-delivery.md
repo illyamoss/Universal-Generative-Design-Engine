@@ -1,28 +1,49 @@
 # 27 — Manufacturing checks and engineering delivery
 
-Implementation contract v1. Derive immutable results against a pinned revision through
+Implementation contract v2. Derive immutable results against a pinned revision through
 the existing registry; never change source geometry or a revision pointer.
 
 ## Manufacturing checks
 
-`manufacturing.check` selects explicit objects and a named/versioned FDM profile with
-material, build envelope, build-frame pose, contact tolerance and permitted overhang
-angle. Established Trimesh geometry queries provide closure/winding, triangle areas,
-normals and bounds. Policy comparisons implement the supplied profile, not a geometry
-kernel. Report per-object rule findings, affected triangle indices, area and full-mesh
-coverage at the recorded conversion resolution.
+`manufacturing.check` selects explicit objects and a named/versioned profile with
+material, process, machine envelope, build-frame pose and contact tolerance. Supported
+process labels are FDM, SLA, SLS, metal powder-bed fusion and CNC milling. FDM retains a
+45-degree default overhang threshold; other additive profiles must provide their own
+threshold. The threshold is a geometric screen, not a process/material database or
+support, distortion or process simulation. Trimesh supplies closure/winding, triangle
+areas, normals, bounds, thickness and ray/containment queries. Results report each
+object's status, measurement, coverage, affected regions, method and limitations.
 
 Build coordinates have a Z=0 bed and positive XYZ envelope. The build pose transforms
 design coordinates to this process frame without changing the design. Downward-facing
-surface inclination is compared with the permitted angle from vertical; bed-contact
-triangles within tolerance are excluded from unsupported overhang area. This is a
-geometric rule with no supports assumed, not a support-generation or process simulation.
+surface inclination is compared with the profile's permitted angle from vertical;
+bed-contact triangles within tolerance are excluded from unsupported overhang area.
+This is a geometric rule with no supports assumed, not a support-generation or process
+simulation.
 
-Minimum-wall and CNC tool-access requests without a qualified evaluator return
-`not_evaluated` with a reason. Unknown coverage never produces a global pass. The
-overall status is fail if any evaluated rule fails, not_evaluated if required evidence
-is missing, otherwise pass for this profile's evaluated rules only. Broader manufacturing
-processes remain separate qualifications.
+When a profile sets `minimum_wall`, the evaluator uses Trimesh's inward normal-ray
+thickness at triangle centroids. It reports the minimum sampled thickness in mm and the
+face sample coverage. A sampled undersize is a failure; a passing result requires every
+triangle centroid to be checked. This remains a tessellated, discrete screen, not a
+continuous analytic minimum or a guarantee below source-mesh resolution. Open meshes,
+invalid ray results and incomplete coverage without a detected failure return
+`not_evaluated`.
+
+CNC profiles require cutter diameter, cutter access length and one or more normalized
+discrete tool-axis directions. For each sampled face centroid whose outward normal
+admits an approach, the screen tests centerline and two circumferential cutter radii
+against the solid over the declared axial length using Trimesh point containment and ray
+queries. Every face centroid must have at least one clear declared direction for a pass;
+a detected inaccessible sample fails. Sampling is bounded to 250,000 cutter queries per
+scene. This is cutter-size-aware access evidence, not CAM: it does not generate toolpaths
+or model holders, fixtures, machine kinematics, cutting forces, stock removal or
+continuous cutter collision. A profile's material name is descriptive; it is not
+validated against a material database.
+
+The overall status is fail if any evaluated rule fails, `not_evaluated` if required
+evidence is missing or a passing finding has partial coverage, otherwise pass for the
+declared profile rules and reported sampling only. A pass is not a blanket process
+certification.
 
 ## Export and dependencies
 
@@ -59,12 +80,15 @@ and asset packaging are outside the industrial engineering scope.
 
 ## Acceptance
 
-Real-library fixtures cover known supported/unsupported FDM overhangs, envelope failures,
-unknown wall-thickness status and correct build-frame handling. Reopen mesh exports and
+Real-library fixtures cover known supported/unsupported additive overhangs, envelope
+failures, analytically known wall thickness and incomplete sampling, cutter-diameter-aware
+CNC access on a pocket, unsupported inputs, profile validation and correct build-frame
+handling. Reopen mesh exports and
 inspect units/transforms/volume; native STEP exports preserve multiple named components.
 Verify ZIP/manifest checksums, dependency presence, exact revision identity, workspace
 isolation, unsupported mesh/field STEP rejection, idempotent replay and failure cleanup.
 
 The engineering lock adds BSD-licensed lxml and NetworkX solely for the established
-Trimesh 3MF XML/scene writer. Native STEP continues to run in the isolated OpenCASCADE
-environment.
+Trimesh 3MF XML/scene writer. Rtree 1.4.1 (MIT) supplies the spatial index used by
+Trimesh's ray queries and thickness evaluator. Native STEP continues to run in the
+isolated OpenCASCADE environment.

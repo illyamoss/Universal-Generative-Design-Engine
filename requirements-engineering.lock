@@ -335,6 +335,8 @@ rpds-py==2026.9.1
     #   -c requirements-engineering.lock
     #   jsonschema
     #   referencing
+rtree==1.4.1
+    # via universal-generative-design-engine (pyproject.toml)
 ruff==0.17.1
     # via
     #   -c requirements-engineering.lock

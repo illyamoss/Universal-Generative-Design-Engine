@@ -1,14 +1,14 @@
 # 06 — Manufacturing checks and export contract
 
-The initial qualified FDM policy and delivery formats are specified in [27](27-manufacturing-and-delivery.md); broader process checks require separate qualification.
+Declared manufacturing profiles and delivery formats are specified in [27](27-manufacturing-and-delivery.md); process simulation and full CAM qualification remain separate capabilities.
 
-Status: implementation contract v2; initial FDM policy and engineering exports implemented in [27](27-manufacturing-and-delivery.md). Broader process qualification remains pending. Depends on specs [01](01-design-document.md), [02](02-operation-contracts.md), and [03](03-geometry-backends.md). Consumes analysis evidence from [05](05-assemblies-physics-and-optimization.md) when requested.
+Status: implementation contract v3; declared-profile checks and engineering exports implemented in [27](27-manufacturing-and-delivery.md). Profiles cover FDM, SLA, SLS, metal powder-bed fusion and sampled CNC cutter access; process simulation and full CAM qualification remain outside this contract. Depends on specs [01](01-design-document.md), [02](02-operation-contracts.md), and [03](03-geometry-backends.md). Consumes analysis evidence from [05](05-assemblies-physics-and-optimization.md) when requested.
 
 ## Manufacturing profiles and checks
 
 Each check references an immutable revision and a versioned profile declaring process, material, orientation, units, machine/tool assumptions, tolerances and named rules. A default 45° overhang value may be offered for a specified additive profile; it is never a universal manufacturability test.
 
-Use available backend queries and established tools for dimensions, minimum wall thickness, clearances, tool access, interference and overhang analysis. No custom geometric analysis algorithms. Each finding contains rule/profile version, target region, measurement/units, severity, method, coverage and limitations. Status is `pass`, `fail` or `not_evaluated`; partial/sampled coverage is explicit. Missing profile inputs produce `not_evaluated` or validation error, not `pass`.
+Use available backend queries and established tools for dimensions, minimum wall thickness, clearances, tool access, interference and overhang analysis. No custom geometric analysis algorithms. Current minimum-wall and CNC access screens use sampled Trimesh evaluators and require complete sample coverage to pass; see [27](27-manufacturing-and-delivery.md) for their exact methods and limitations. Each finding contains rule/profile version, target region, measurement/units, severity, method, coverage and limitations. Status is `pass`, `fail` or `not_evaluated`; partial/sampled coverage is explicit. Missing profile inputs produce `not_evaluated` or validation error, not `pass`.
 
 ## Exports
 
