@@ -75,6 +75,43 @@ def validate_mesh(source: Path, output: Path, mesh_output: Path) -> dict[str, An
     )
 
 
+def mesh_to_stl(source: Path, output: Path) -> dict[str, Any]:
+    """Export a managed millimeter mesh to STL after independent solid checks."""
+    import math
+
+    import numpy as np
+    import trimesh
+
+    loaded = trimesh.load(source, force="mesh", process=False)
+    if (
+        not isinstance(loaded, trimesh.Trimesh)
+        or loaded.is_empty
+        or len(loaded.faces) == 0
+        or not loaded.is_watertight
+        or not loaded.is_winding_consistent
+        or len(loaded.faces) > 200_000
+        or not np.isfinite(loaded.vertices).all()
+        or not math.isfinite(float(loaded.volume))
+        or loaded.volume <= 0
+    ):
+        raise BackendFailure(
+            "Mesh-to-CAD requires a finite, consistently oriented closed solid with at most 200,000 triangles"
+        )
+    exported = loaded.export(file_type="stl")
+    if not isinstance(exported, bytes) or not exported:
+        raise BackendFailure("Trimesh STL writer returned no binary geometry")
+    output.write_bytes(exported)
+    return {
+        "volume_mm3": float(loaded.volume),
+        "bounds_mm": loaded.bounds.tolist(),
+        "vertex_count": len(loaded.vertices),
+        "triangle_count": len(loaded.faces),
+        "watertight": True,
+        "winding_consistent": True,
+        "unit": "mm",
+    }
+
+
 def import_mesh(
     source: Path, source_unit: str, output: Path, mesh_output: Path, source_up_axis: str = "Z"
 ) -> dict[str, Any]:

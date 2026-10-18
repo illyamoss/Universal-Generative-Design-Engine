@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import trimesh
+from test_cad_import import native_python  # noqa: F401
 from test_mesh_fields import execute, qualified_openvdb, start  # noqa: F401
 
 from design_engine.application import EngineError
@@ -124,6 +125,148 @@ def test_cad_mesh_field_conversion_keeps_source(tmp_path: Path) -> None:
         },
     )
     assert len(engine.revision(workspace, field["result_revision"])["document"]["objects"]) == 3
+
+
+@pytest.mark.usefixtures("native_python", "qualified_openvdb")
+@pytest.mark.parametrize("source_representation", ["manifold_mesh", "openvdb_level_set"])
+def test_mesh_to_cad_reconstructs_and_measures_manifold_step(
+    tmp_path: Path, source_representation: str
+) -> None:
+    engine, workspace, revision = start(tmp_path)
+    made = execute(
+        engine,
+        workspace,
+        revision,
+        "box",
+        {
+            "id": "box",
+            "name": "geometry.box",
+            "version": 1,
+            "arguments": {"size": {"value": [10, 8, 6], "unit": "mm"}},
+        },
+    )
+    source_id = made["outputs"]["box"]["object_id"]
+    source_revision = made["result_revision"]
+    if source_representation == "openvdb_level_set":
+        field = execute(
+            engine,
+            workspace,
+            source_revision,
+            "field",
+            {
+                "id": "field",
+                "name": "geometry.field_from_mesh",
+                "version": 1,
+                "arguments": {"object_id": source_id, "voxel_size": 0.25, "unit": "mm"},
+            },
+        )
+        source_id = field["outputs"]["field"]["object_id"]
+        source_revision = field["result_revision"]
+
+    reconstructed = execute(
+        engine,
+        workspace,
+        source_revision,
+        "step",
+        {
+            "id": "step",
+            "name": "geometry.mesh_to_cad",
+            "version": 1,
+            "arguments": {"object_id": source_id, "unit": "mm"},
+        },
+    )
+    output = reconstructed["outputs"]["step"]
+    report = output["measurements"]["mesh_reconstruction"]
+    assert report["status"] == "pass"
+    assert report["source_representation"] == source_representation
+    assert report["relative_volume_error"] <= report["maximum_relative_volume_error"]
+    assert report["maximum_bounds_error_mm"] <= report["bounds_error_limit_mm"]
+    assert (
+        report["editable_faces"]
+        == "triangulated; no analytic surface fitting or parametric history"
+    )
+    document = engine.revision(workspace, reconstructed["result_revision"])["document"]
+    assert len(document["objects"]) == (3 if source_representation == "openvdb_level_set" else 2)
+    cad = next(item for item in document["objects"] if item["id"] == output["object_id"])
+    assert cad["representation"] == "opencascade_brep"
+    assert "native_artifact_id" in cad
+
+
+@pytest.mark.usefixtures("qualified_openvdb")
+@pytest.mark.parametrize("family", ["gyroid", "schwarz_p", "schwarz_d"])
+def test_calibrated_lattice_reports_and_enforces_local_density_gradient(
+    tmp_path: Path, family: str
+) -> None:
+    engine, workspace, revision = start(tmp_path)
+    result = execute(
+        engine,
+        workspace,
+        revision,
+        "graded-lattice",
+        {
+            "id": "graded-lattice",
+            "name": "geometry.field_lattice_calibrated",
+            "version": 1,
+            "arguments": {
+                "family": family,
+                "size": [18, 6, 6],
+                "cell_size": 6,
+                "voxel_size": 0.25,
+                "relative_density": 0.7,
+                "relative_density_gradient": [0.05, 0, 0],
+                "density_tolerance": 0.05,
+                "unit": "mm",
+            },
+        },
+    )
+    evidence = result["outputs"]["graded-lattice"]["measurements"]
+    profile = evidence["local_density_profile"]
+    assert evidence["density_calibration"] == "openvdb_distance_quantile_with_final_field_feedback"
+    assert 1 <= evidence["density_calibration_iterations"] <= 4
+    assert len(profile) == 3
+    assert [item["target_relative_density"] for item in profile] == sorted(
+        item["target_relative_density"] for item in profile
+    )
+    assert [item["sampled_relative_density"] for item in profile] == sorted(
+        item["sampled_relative_density"] for item in profile
+    )
+    assert all(
+        abs(item["sampled_relative_density"] - item["target_relative_density"]) <= 0.05
+        for item in profile
+    )
+    assert all(0.1 <= item["calibration_quantile"] <= 0.8 for item in profile)
+
+
+@pytest.mark.usefixtures("qualified_openvdb")
+def test_calibrated_lattice_accepts_combined_axis_gradients(tmp_path: Path) -> None:
+    engine, workspace, revision = start(tmp_path)
+    result = execute(
+        engine,
+        workspace,
+        revision,
+        "graded-lattice",
+        {
+            "id": "graded-lattice",
+            "name": "geometry.field_lattice_calibrated",
+            "version": 1,
+            "arguments": {
+                "family": "gyroid",
+                "size": [18, 18, 6],
+                "cell_size": 6,
+                "voxel_size": 0.3,
+                "relative_density": 0.7,
+                "relative_density_gradient": [0.03, 0.03, 0],
+                "density_tolerance": 0.05,
+                "unit": "mm",
+            },
+        },
+    )
+    profile = result["outputs"]["graded-lattice"]["measurements"]["local_density_profile"]
+    assert len(profile) == 3
+    assert all(
+        abs(item["sampled_relative_density"] - item["target_relative_density"]) <= 0.05
+        for item in profile
+    )
 
 
 @pytest.mark.usefixtures("qualified_openvdb")

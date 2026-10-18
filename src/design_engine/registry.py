@@ -78,6 +78,7 @@ from design_engine.mesh_field_contracts import (
     FieldToMeshArguments,
     MeshBooleanArguments,
     MeshImportArguments,
+    MeshToCadArguments,
 )
 from design_engine.optimization_contracts import (
     AdjointArguments,
@@ -633,6 +634,13 @@ OPERATIONS = {
         CadToMeshArguments,
         backend="opencascade",
         representation="manifold_mesh",
+    ),
+    ("geometry.mesh_to_cad", 1): OperationDefinition(
+        "geometry.mesh_to_cad",
+        1,
+        MeshToCadArguments,
+        backend="opencascade/manifold3d/openvdb",
+        representation="opencascade_brep",
     ),
     ("geometry.field_reinitialize", 1): OperationDefinition(
         "geometry.field_reinitialize",

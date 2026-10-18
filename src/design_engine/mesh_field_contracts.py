@@ -161,6 +161,11 @@ class CalibratedLatticeArguments(StrictModel):
     voxel_size: GridSizeMm
     wall_thickness: LengthMm | None = None
     relative_density: float | None = Field(default=None, ge=0.1, le=0.8, allow_inf_nan=False)
+    relative_density_gradient: tuple[
+        Annotated[float, Field(ge=-0.2, le=0.2, allow_inf_nan=False)],
+        Annotated[float, Field(ge=-0.2, le=0.2, allow_inf_nan=False)],
+        Annotated[float, Field(ge=-0.2, le=0.2, allow_inf_nan=False)],
+    ] = (0, 0, 0)
     density_tolerance: float = Field(default=0.05, ge=0.01, le=0.05, allow_inf_nan=False)
     orientation_deg: tuple[float, float, float] = (0, 0, 0)
     unit: Literal["mm"]
@@ -179,7 +184,38 @@ class CalibratedLatticeArguments(StrictModel):
             raise ValueError(
                 "wall_thickness must span at least four voxels and at most one quarter of a cell"
             )
-        pad = math.ceil(self.cell_size / self.voxel_size)
-        if math.prod(math.ceil(x / self.voxel_size) + 1 + 2 * pad for x in self.size) > 1_000_000:
-            raise ValueError("Padded physical lattice exceeds one million evaluation voxels")
+        gradient = self.relative_density_gradient
+        amplitude = sum(abs(value) for value in gradient)
+        density = self.relative_density
+        if amplitude:
+            if density is None:
+                raise ValueError("relative_density_gradient requires relative_density calibration")
+            if density - amplitude < 0.1:
+                raise ValueError("Local density gradient falls below the calibrated 0.1 limit")
+            if density + amplitude > 0.8:
+                raise ValueError("Local density gradient exceeds the calibrated 0.8 limit")
+        if any(
+            value != 0 and self.size[index] < 3 * self.cell_size
+            for index, value in enumerate(gradient)
+        ):
+            raise ValueError("A graded axis requires at least three complete lattice cells")
+        pad = math.ceil(self.cell_size / (2 * self.voxel_size))
+        half_width = max(4, math.ceil(self.cell_size / (2 * self.voxel_size)))
+        if (
+            math.prod(
+                math.ceil(x / self.voxel_size) + 1 + 2 * pad + 2 * half_width + 3 for x in self.size
+            )
+            > 1_000_000
+        ):
+            raise ValueError("Lattice and distance band exceed one million reinitialization voxels")
         return self
+
+
+class MeshToCadArguments(StrictModel):
+    """Acceptance limits for sewing a closed mesh into a faceted STEP solid."""
+
+    backend: Literal["opencascade"] = "opencascade"
+    object_id: str = Field(min_length=1)
+    maximum_relative_volume_error: float = Field(default=0.01, ge=0, le=0.05, allow_inf_nan=False)
+    maximum_bounds_error_mm: float = Field(default=0.05, gt=0, le=1, allow_inf_nan=False)
+    unit: Literal["mm"]

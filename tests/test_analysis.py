@@ -6,6 +6,7 @@ import math
 import os
 import subprocess
 import zipfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from test_cad_import import native_python  # noqa: F401
 from test_inspection import box
-from test_mesh_fields import execute, start
+from test_mesh_fields import execute, qualified_openvdb, start  # noqa: F401
 
 from design_engine.analysis_contracts import AnalysisRequest, StructuralArguments
 from design_engine.api.server import build_app
@@ -172,6 +173,151 @@ def test_axial_bar_stress_strain_reactions_and_refinement(tmp_path, size):
             assert hashlib.sha256(archive.read(item["path"])).hexdigest() == item["sha256"]
         deck = archive.read("analysis.inp").decode()
         assert "TYPE=C3D10\n" in deck and "C3D10MH" not in deck
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis", "qualified_openvdb")
+@pytest.mark.parametrize("source_representation", ["manifold_mesh", "openvdb_level_set"])
+def test_structural_analysis_accepts_closed_mesh_and_field_sources(tmp_path, source_representation):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "solid", [10, 8, 6], cad=False)
+    source_id = made["outputs"]["solid"]["object_id"]
+    source_revision = made["result_revision"]
+    bounds = made["outputs"]["solid"]["measurements"]["bounds_mm"]
+    if source_representation == "openvdb_level_set":
+        converted = execute(
+            engine,
+            workspace,
+            source_revision,
+            "field",
+            {
+                "id": "field",
+                "name": "geometry.field_from_mesh",
+                "version": 1,
+                "arguments": {"object_id": source_id, "voxel_size": 0.25, "unit": "mm"},
+            },
+        )
+        source_id = converted["outputs"]["field"]["object_id"]
+        source_revision = converted["result_revision"]
+        bounds = converted["outputs"]["field"]["measurements"]["bounds_mm"]
+
+    args = {
+        "object_id": source_id,
+        "size_mm": 2,
+        "unit": "mm",
+        "regions": [
+            {
+                "name": "left",
+                "axis": "x",
+                "coordinate_mm": bounds[0][0],
+                "expected_faces": 0,
+                "tolerance_mm": 0.01,
+            },
+            {
+                "name": "right",
+                "axis": "x",
+                "coordinate_mm": bounds[1][0],
+                "expected_faces": 0,
+                "tolerance_mm": 0.01,
+            },
+        ],
+        "youngs_modulus_pa": 200e9,
+        "poisson_ratio": 0,
+        "displacements": [
+            {"region": "left", "values_mm": [0, 0, 0]},
+            {"region": "right", "values_mm": [0.001, None, None]},
+        ],
+    }
+    result = engine.analyze(
+        request(workspace, source_revision, "analysis.structural", args, "faceted-analysis")
+    )
+    assert result["status"] == "succeeded", result
+    evidence = result["outputs"]["result"]["measurements"]
+    assert evidence["mesh_quality"] == "pass"
+    assert evidence["source_geometry"]["status"] == "pass"
+    assert evidence["source_geometry"]["source_representation"] == source_representation
+    assert evidence["mesh"]["regions"]["left"]["face_selection_mode"] == "all_matching_facets"
+    assert engine.workspace(workspace)["main_revision"] == source_revision
+
+
+@pytest.mark.usefixtures("native_python", "qualified_openvdb")
+@pytest.mark.parametrize("source_representation", ["manifold_mesh", "openvdb_level_set"])
+def test_analysis_prepares_faceted_sources_without_changing_design(
+    tmp_path, monkeypatch, source_representation
+):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "solid", [10, 8, 6], cad=False)
+    source_id = made["outputs"]["solid"]["object_id"]
+    source_revision = made["result_revision"]
+    bounds = made["outputs"]["solid"]["measurements"]["bounds_mm"]
+    if source_representation == "openvdb_level_set":
+        field = execute(
+            engine,
+            workspace,
+            source_revision,
+            "field",
+            {
+                "id": "field",
+                "name": "geometry.field_from_mesh",
+                "version": 1,
+                "arguments": {"object_id": source_id, "voxel_size": 0.25, "unit": "mm"},
+            },
+        )
+        source_id = field["outputs"]["field"]["object_id"]
+        source_revision = field["result_revision"]
+        bounds = field["outputs"]["field"]["measurements"]["bounds_mm"]
+
+    def fake_analysis(directory: Path, **_kwargs):
+        request_data = json.loads((directory / "request.json").read_text())
+        assert request_data["faceted_source"] is True
+        assert request_data["source_representation"] == source_representation
+        assert (directory / "source.step").read_text().startswith("ISO-10303-21;")
+        for filename in (
+            "mesh.msh",
+            "mesh.vtu",
+            "regions.json",
+            "report.json",
+            "results.vtu",
+            "solver.log",
+            "analysis.inp",
+        ):
+            (directory / filename).write_text("adapter routing fixture\n")
+        return {"mesh_quality": "pass", "solver_completion": "completed"}
+
+    monkeypatch.setattr("design_engine.application.analysis_adapter.run", fake_analysis)
+    args = {
+        "object_id": source_id,
+        "size_mm": 2,
+        "unit": "mm",
+        "regions": [
+            {
+                "name": "left",
+                "axis": "x",
+                "coordinate_mm": bounds[0][0],
+                "expected_faces": 0,
+            },
+            {
+                "name": "right",
+                "axis": "x",
+                "coordinate_mm": bounds[1][0],
+                "expected_faces": 0,
+            },
+        ],
+        "youngs_modulus_pa": 200e9,
+        "poisson_ratio": 0,
+        "displacements": [
+            {"region": "left", "values_mm": [0, 0, 0]},
+            {"region": "right", "values_mm": [0.001, None, None]},
+        ],
+    }
+    result = engine.analyze(
+        request(workspace, source_revision, "analysis.structural", args, "faceted-preparation")
+    )
+    evidence = result["outputs"]["result"]["measurements"]
+    assert result["status"] == "succeeded"
+    assert evidence["source_geometry"]["status"] == "pass"
+    assert evidence["source_geometry"]["source_representation"] == source_representation
+    assert evidence["source_geometry"]["relative_volume_error"] <= 0.01
+    assert engine.workspace(workspace)["main_revision"] == source_revision
 
 
 @pytest.mark.usefixtures("native_python", "qualified_analysis")

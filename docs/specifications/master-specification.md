@@ -85,7 +85,7 @@ Keep B-Rep, mesh and field data in their native authoritative representation. En
 | Volumetric booleans, blends and lattices | OpenVDB and qualified library-backed field evaluation |
 | Field → mesh | OpenVDB extraction, followed by mesh checks |
 | B-Rep → mesh/field; mesh → field | Existing library conversion APIs; explicit error/resolution settings |
-| Mesh/field → precision B-Rep | Only a qualified existing reconstruction path; otherwise unsupported |
+| Mesh/field → faceted B-Rep | Qualified OpenCASCADE sewing with source-volume/bounds error gates; no analytic surface or feature recovery |
 | Mixed-representation operation | Choose a supported common representation explicitly; retain originals and report conversion error |
 
 Conversions record source revision, resolution/tolerance, backend and validity. Hybrid interfaces carry named mating regions and alignment/clearance checks. An assembled preview is not proof of a joined, watertight solid; exports and simulations requiring one must validate actual closure/connectivity.

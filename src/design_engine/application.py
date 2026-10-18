@@ -30,6 +30,7 @@ from design_engine.adapters.manifold import (
     boolean_mesh,
     create_primitive,
     import_mesh,
+    mesh_to_stl,
     validate_mesh,
 )
 from design_engine.adapters.opencascade import BackendFailure as OccBackendFailure
@@ -85,6 +86,7 @@ from design_engine.mesh_field_contracts import (
     FieldToMeshArguments,
     MeshBooleanArguments,
     MeshImportArguments,
+    MeshToCadArguments,
 )
 from design_engine.migrations import migrate
 from design_engine.optimization_contracts import (
@@ -2086,18 +2088,69 @@ class Engine:
         )
         if obj is None:
             raise EngineError("not_found", "Analysis object must exist in the pinned revision")
-        if obj["representation"] != "opencascade_brep":
+        source_representation = obj["representation"]
+        source_artifact_id = (
+            obj.get("native_artifact_id")
+            if source_representation == "opencascade_brep"
+            else obj.get("mesh_artifact_id")
+            if source_representation == "manifold_mesh"
+            else obj.get("field_artifact_id")
+            if source_representation == "openvdb_level_set"
+            else None
+        )
+        if source_artifact_id is None:
             raise EngineError(
                 "unsupported_representation",
-                "This qualified solver path requires authoritative CAD geometry",
+                "Analysis requires a managed CAD solid, closed mesh, or level-set field",
+            )
+        faceted_source = source_representation in {"manifold_mesh", "openvdb_level_set"} or bool(
+            obj.get("measurements", {}).get("mesh_reconstruction")
+        )
+        if faceted_source and any(
+            region.get("expected_faces", 1) != 0 for region in arguments["regions"]
+        ):
+            raise EngineError(
+                "invalid_input",
+                "Faceted mesh/field analysis requires expected_faces=0 to select every matching planar facet",
+                operation.id,
+            )
+        if not faceted_source and any(
+            region.get("expected_faces", 1) == 0 for region in arguments["regions"]
+        ):
+            raise EngineError(
+                "invalid_input",
+                "expected_faces=0 is reserved for reconstructed mesh/field facets",
+                operation.id,
             )
         execution_id = self._id("exec")
         with tempfile.TemporaryDirectory(prefix="ugde-analysis-") as directory:
             temporary = Path(directory)
-            shutil.copyfile(
-                self.artifact(request.workspace_id, obj["native_artifact_id"]),
-                temporary / "source.step",
-            )
+            source_geometry = None
+            try:
+                if source_representation == "opencascade_brep":
+                    shutil.copyfile(
+                        self.artifact(request.workspace_id, source_artifact_id),
+                        temporary / "source.step",
+                    )
+                    if faceted_source:
+                        source_geometry = obj["measurements"]["mesh_reconstruction"]
+                else:
+                    _, source_geometry = self._reconstruct_managed_mesh(
+                        request.workspace_id, obj, temporary
+                    )
+                    shutil.copyfile(temporary / "reconstructed.step", temporary / "source.step")
+            except (
+                BackendFailure,
+                OccBackendFailure,
+                InvalidGeometry,
+                EmptyResult,
+                OpenVDBBackendFailure,
+                OSError,
+                ValueError,
+            ) as exc:
+                raise EngineError(
+                    "backend_failure", f"Could not prepare analysis geometry: {exc}", operation.id
+                ) from exc
             for index, identity in enumerate(arguments.get("contact_object_ids", []), 1):
                 contact_body = next(
                     (item for item in document["objects"] if item["id"] == identity), None
@@ -2113,7 +2166,15 @@ class Engine:
                     temporary / f"source_body_{index}.step",
                 )
             (temporary / "request.json").write_text(
-                json.dumps({"name": operation.name, "arguments": arguments}), encoding="utf-8"
+                json.dumps(
+                    {
+                        "name": operation.name,
+                        "arguments": arguments,
+                        "source_representation": source_representation,
+                        "faceted_source": faceted_source,
+                    }
+                ),
+                encoding="utf-8",
             )
             error = None
             try:
@@ -2130,6 +2191,8 @@ class Engine:
             except (OSError, ValueError) as exc:
                 error = {"code": "backend_failure", "stage": "publication", "message": str(exc)}
                 evidence = {"execution": "failed", "stage": "publication"}
+            if source_geometry is not None:
+                evidence["source_geometry"] = source_geometry
             result: dict[str, Any] = {
                 "status": "failed" if error else "succeeded",
                 "execution_id": execution_id,
@@ -2140,7 +2203,8 @@ class Engine:
                         "measurements": evidence,
                         "arguments": arguments,
                         "object_id": obj["id"],
-                        "source_artifact_id": obj["native_artifact_id"],
+                        "source_artifact_id": source_artifact_id,
+                        "source_representation": source_representation,
                     }
                 },
             }
@@ -2218,7 +2282,8 @@ class Engine:
                 "source_revision": request.source_revision,
                 "execution_id": execution_id,
                 "object_id": obj["id"],
-                "source_artifact_id": obj["native_artifact_id"],
+                "source_artifact_id": source_artifact_id,
+                "source_representation": source_representation,
                 "arguments": arguments,
                 "measurements": evidence,
                 "scope": "single-object analysis reproduction inputs/results; not a workspace restore",
@@ -2428,6 +2493,7 @@ class Engine:
             "geometry.mesh_import",
             "geometry.cad_import",
             "geometry.cad_to_mesh",
+            "geometry.mesh_to_cad",
             "geometry.field_reinitialize",
             "geometry.field_offset",
             "geometry.field_lattice_calibrated",
@@ -2994,6 +3060,88 @@ class Engine:
         }
         return self._commit(request, digest, new_document, published, result)
 
+    def _reconstruct_managed_mesh(
+        self,
+        workspace_id: str,
+        source: dict[str, Any],
+        temporary: Path,
+        *,
+        maximum_relative_volume_error: float = 0.01,
+        maximum_bounds_error_mm: float = 0.05,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Rebuild a closed mesh/field as an OCC faceted solid and quantify transfer loss."""
+        representation = source.get("representation")
+        source_artifact_id = source.get("mesh_artifact_id") or source.get("field_artifact_id")
+        if representation not in {"manifold_mesh", "openvdb_level_set"} or not source_artifact_id:
+            raise EngineError(
+                "unsupported_representation",
+                "Faceted reconstruction requires a managed mesh or field",
+            )
+
+        canonical_mesh = temporary / "reconstruction_source.obj"
+        source_preview = temporary / "reconstruction_source.glb"
+        field_conversion: dict[str, Any] | None = None
+        if representation == "manifold_mesh":
+            mesh_measurements = validate_mesh(
+                self.artifact(workspace_id, source_artifact_id), source_preview, canonical_mesh
+            )
+        else:
+            extracted = temporary / "reconstruction_field.obj"
+            field_conversion = openvdb_adapter.run(
+                "field_to_mesh",
+                {"adaptivity": 0},
+                vdb_path=temporary / "reconstruction_field.vdb",
+                mesh_path=extracted,
+                source_vdb_path=self.artifact(workspace_id, source_artifact_id),
+            )
+            mesh_measurements = validate_mesh(extracted, source_preview, canonical_mesh)
+
+        stl_path = temporary / "reconstruction_source.stl"
+        source_metrics = mesh_to_stl(canonical_mesh, stl_path)
+        preview_stl = temporary / "reconstruction_preview.stl"
+        cad_metrics = create_solid(
+            "cad_mesh_to_step",
+            {"source_stl_path": str(stl_path)},
+            temporary / "reconstructed.step",
+            preview_stl,
+        )
+        source_volume = float(source_metrics["volume_mm3"])
+        cad_volume = float(cad_metrics["volume_mm3"])
+        relative_volume_error = abs(cad_volume - source_volume) / source_volume
+        source_bounds = source_metrics["bounds_mm"]
+        cad_bounds = cad_metrics["bounds_mm"]
+        bounds_error = max(
+            abs(float(source_bounds[side][axis]) - float(cad_bounds[side][axis]))
+            for side in range(2)
+            for axis in range(3)
+        )
+        if (
+            relative_volume_error > maximum_relative_volume_error
+            or bounds_error > maximum_bounds_error_mm
+        ):
+            raise InvalidGeometry(
+                "Faceted reconstruction exceeded its declared volume or bounds error limit"
+            )
+        evidence = {
+            "status": "pass",
+            "method": "OpenCASCADE STL sewing to closed faceted STEP B-Rep",
+            "source_representation": representation,
+            "source_artifact_id": source_artifact_id,
+            "source_mesh": source_metrics,
+            "mesh_validation": mesh_measurements,
+            "field_to_mesh": field_conversion,
+            "reconstructed_solid_count": cad_metrics["solid_count"],
+            "reconstructed_volume_mm3": cad_volume,
+            "source_volume_mm3": source_volume,
+            "relative_volume_error": relative_volume_error,
+            "maximum_relative_volume_error": maximum_relative_volume_error,
+            "maximum_bounds_error_mm": bounds_error,
+            "bounds_error_limit_mm": maximum_bounds_error_mm,
+            "editable_faces": "triangulated; no analytic surface fitting or parametric history",
+            "opencascade_version": cad_metrics["opencascade_version"],
+        }
+        return {**cad_metrics, "mesh_reconstruction": evidence}, evidence
+
     def _mesh_field_operation(
         self,
         request: ExecuteRequest,
@@ -3139,6 +3287,30 @@ class Engine:
                         **conversion.model_dump(mode="json"),
                         "source_native_artifact_id": source["native_artifact_id"],
                     }
+                elif name == "geometry.mesh_to_cad":
+                    mesh_conversion = MeshToCadArguments.model_validate(arguments)
+                    source = next(
+                        (x for x in objects if x["id"] == mesh_conversion.object_id), None
+                    )
+                    if source is None:
+                        raise EngineError("not_found", "Mesh/field source does not exist")
+                    measurements, reconstruction = self._reconstruct_managed_mesh(
+                        request.workspace_id,
+                        source,
+                        temporary,
+                        maximum_relative_volume_error=mesh_conversion.maximum_relative_volume_error,
+                        maximum_bounds_error_mm=mesh_conversion.maximum_bounds_error_mm,
+                    )
+                    shutil.copyfile(temporary / "reconstructed.step", step_path)
+                    stl_to_glb(temporary / "reconstruction_preview.stl", preview_path)
+                    output_representation = "opencascade_brep"
+                    object_id = created_object_id or self._id("obj")
+                    recorded = {
+                        **mesh_conversion.model_dump(mode="json", exclude={"backend"}),
+                        "source_representation": reconstruction["source_representation"],
+                        "source_artifact_id": reconstruction["source_artifact_id"],
+                        "reconstruction": reconstruction,
+                    }
                 elif name in {"geometry.field_reinitialize", "geometry.field_offset"}:
                     model = (
                         FieldReinitializeArguments
@@ -3248,6 +3420,22 @@ class Engine:
                             raise EngineError(
                                 "calibration_failed",
                                 "Measured lattice density misses the requested tolerance; reduce voxel_size",
+                            )
+                        local_profile = measurements.get("local_density_profile", [])
+                        if any(physical_args.relative_density_gradient) and (
+                            len(local_profile) != 3
+                            or any(
+                                abs(
+                                    sample["sampled_relative_density"]
+                                    - sample["target_relative_density"]
+                                )
+                                > physical_args.density_tolerance
+                                for sample in local_profile
+                            )
+                        ):
+                            raise EngineError(
+                                "calibration_failed",
+                                "Measured local lattice density misses the requested gradient tolerance; reduce voxel_size",
                             )
                         measurements["density_tolerance"] = physical_args.density_tolerance
                         output_representation = "openvdb_level_set"
@@ -3503,13 +3691,17 @@ class Engine:
                 }
             if output_representation == "opencascade_brep":
                 updated["native_artifact_id"] = ids_by_extension[".step"]
-                updated["label"] = next(
-                    (
-                        node["name"]
-                        for node in measurements["step_import"]["hierarchy"]
-                        if node["path"] == recorded["component_path"] and node["name"]
-                    ),
-                    "Imported CAD",
+                updated["label"] = (
+                    next(
+                        (
+                            node["name"]
+                            for node in measurements["step_import"]["hierarchy"]
+                            if node["path"] == recorded["component_path"] and node["name"]
+                        ),
+                        "Imported CAD",
+                    )
+                    if name == "geometry.cad_import"
+                    else "Reconstructed Faceted CAD"
                 )
             elif output_representation == "openvdb_level_set":
                 updated["field_artifact_id"] = ids_by_extension[".vdb"]

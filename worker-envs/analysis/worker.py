@@ -194,7 +194,7 @@ def uses_hashin(arguments):
     )
 
 
-def mesh_geometry(arguments, fluid=False):
+def mesh_geometry(arguments, fluid=False, faceted_source=False):
     explicit = (arguments.get("dynamics") or {}).get("integration") == "explicit"
     linear = fluid or explicit
     cell_type = "tetra" if linear else "tetra10"
@@ -339,9 +339,17 @@ def mesh_geometry(arguments, fluid=False):
                     for sample in sample_points
                 ):
                     faces.append(tag)
-            if len(faces) != region["expected_faces"]:
+            expected_faces = region["expected_faces"]
+            if expected_faces == 0 and not faceted_source:
                 raise ValueError(
-                    f"Boundary {region['name']} matched {len(faces)} faces; expected {region['expected_faces']}"
+                    f"Boundary {region['name']} can select all facets only for a reconstructed mesh/field"
+                )
+            if (expected_faces == 0 and not faces) or (
+                expected_faces > 0 and len(faces) != expected_faces
+            ):
+                raise ValueError(
+                    f"Boundary {region['name']} matched {len(faces)} faces; expected "
+                    f"{'at least one' if expected_faces == 0 else expected_faces}"
                 )
             if selected_faces.intersection(faces):
                 raise ValueError("Named boundary regions must not overlap")
@@ -351,6 +359,9 @@ def mesh_geometry(arguments, fluid=False):
                 "face_tags": faces,
                 "definition": region,
                 "face_count": len(faces),
+                "face_selection_mode": "all_matching_facets"
+                if expected_faces == 0
+                else "exact_face_count",
             }
         if fluid:
             for volume_faces in faces_by_volume.values():
@@ -1850,7 +1861,9 @@ def main():
 
     stage = "meshing"
     try:
-        mesh, metadata = mesh_geometry(arguments, fluid=fluid)
+        mesh, metadata = mesh_geometry(
+            arguments, fluid=fluid, faceted_source=request.get("faceted_source", False)
+        )
         result = {
             "backend": "gmsh/su2" if fluid else "gmsh/calculix",
             "gmsh_version": gmsh.__version__,

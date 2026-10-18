@@ -108,7 +108,11 @@ class BoundaryRegion(StrictModel):
     axis: Literal["x", "y", "z"]
     coordinate_mm: Finite
     tolerance_mm: float = Field(default=0.001, gt=0, allow_inf_nan=False)
-    expected_faces: int = Field(default=1, ge=1)
+    expected_faces: int = Field(
+        default=1,
+        ge=0,
+        description="Exact CAD face count; use 0 to select every matching facet of a reconstructed mesh/field.",
+    )
     body_index: int = Field(default=0, ge=0)
 
 
@@ -605,7 +609,11 @@ class FluidBoundary(StrictModel):
     normal: tuple[Finite, Finite, Finite] | None = None
     point_mm: tuple[Finite, Finite, Finite] | None = None
     tolerance_mm: float = Field(default=0.001, gt=0, allow_inf_nan=False)
-    expected_faces: int = Field(default=1, ge=1)
+    expected_faces: int = Field(
+        default=1,
+        ge=0,
+        description="Exact CAD face count; use 0 to select every matching facet of a reconstructed mesh/field.",
+    )
     velocity_m_s: tuple[Finite, Finite, Finite] | None = None
     pressure_pa: Finite | None = None
     velocity_profile: RectangularInletProfile | None = None

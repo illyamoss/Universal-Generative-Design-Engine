@@ -285,6 +285,7 @@ class Operation(StrictModel):
         "geometry.mesh_import",
         "geometry.cad_import",
         "geometry.cad_to_mesh",
+        "geometry.mesh_to_cad",
         "geometry.field_reinitialize",
         "geometry.field_offset",
         "geometry.field_lattice_calibrated",

@@ -17,7 +17,11 @@ def rebuild(grid: Any, voxel_size: float, half_width: float) -> Any:
         raise ValueError("Reinitialization surface is empty or exceeds the triangle budget")
     dimensions = np.ceil(np.ptp(points, axis=0) / voxel_size) + 2 * half_width + 3
     if np.prod(dimensions) > 1_000_000:
-        raise ValueError("Reinitialization exceeds the one million voxel allocation budget")
+        raise ValueError(
+            "Reinitialization exceeds the one million voxel allocation budget; "
+            f"required sample dimensions are {dimensions.astype(int).tolist()} "
+            f"for surface bounds {points.min(axis=0).tolist()} to {points.max(axis=0).tolist()}"
+        )
     if not math.isclose(grid.transform.voxelSize()[0], voxel_size, rel_tol=1e-6):
         raise ValueError("Sign-preserving reinitialization requires unchanged voxel_size")
     binding = Path(sys.prefix) / "bin" / "ugde-vdb-rebuild"

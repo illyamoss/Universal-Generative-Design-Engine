@@ -7,17 +7,23 @@ evidence follow [29](29-analysis-verification.md).
 
 The expanded structural contract is [32 — engineering material and load completion](32-engineering-materials-completion.md). It supersedes the initial structural restrictions below only for its explicit supported routes.
 
-## Initial qualified boundary
+## Qualified input geometry
 
-One authoritative, single-solid CAD object per request. Gmsh imports STEP and explicitly
-scales engine mm/Z-up to SI meters/Z-up. It generates quadratic tetrahedra, evaluates
+One authoritative CAD solid, closed Manifold mesh, or OpenVDB level-set solid per request.
+CAD remains the precision route. Meshes and fields pass the bounded and error-checked faceted
+reconstruction in [23](23-physical-lattices-and-field-distance.md), then Gmsh imports STEP and
+explicitly scales engine mm/Z-up to SI meters/Z-up. The original mesh/field remains authoritative
+and the conversion loss is included in analysis evidence. All routes generate quadratic tetrahedra,
+evaluate
 signed Jacobian/condition quality using native queries, and preserves named physical
 body/boundary groups. Meshio performs established mesh and Abaqus/CalculiX interchange;
 project code writes only material, boundary, loading and output cards. No custom mesher,
 element formulation, linear solver, stress recovery or field interpolation.
 
 Named boundary regions select complete axis-aligned planar CAD faces by coordinate and
-tolerance in mm, with an explicit expected face count. Empty/ambiguous selections fail.
+tolerance in mm, with an explicit expected face count. For a faceted reconstruction,
+`expected_faces: 0` selects all matching coplanar facets and fails when none match. Empty/
+ambiguous selections fail.
 Node sets include shared-edge nodes. Conflicting prescriptions on a shared node fail.
 Reject multiple/disconnected volumes, unsupported representations, nonpositive Jacobians,
 quality below the requested threshold and requests exceeding resource budgets.
@@ -32,8 +38,9 @@ conductivity W/(m K), prescribed temperature K and optional total nodal heat W. 
 surfaces are naturally unloaded/insulated. Contacts, dynamics, nonlinear/anisotropic
 materials, radiation/convection and coupled thermomechanics are not qualified here.
 
-Internal fluid analysis treats the supplied CAD solids as fluid volumes, not as solid
-obstacles. One or more connected or separate volumes can be meshed together. Each volume
+Internal fluid analysis treats the supplied CAD, mesh, or field solid as a fluid volume,
+not as a solid obstacle. This meaning is declared by the user; the engine does not infer
+porous flow from a structural lattice. One or more connected or separate CAD volumes can be meshed together. Each volume
 must have at least one named inlet and outlet. Gmsh selects planar boundary faces either by
 an axis-coordinate plane or a point and normal, so ports may be angled and passages may
 curve or branch. Any number of named ports can be declared. Each inlet carries its own
@@ -86,6 +93,14 @@ use the same selected deadline; cancellation remains active throughout. Native w
 retain 2 CPUs and 2 GiB; increasing a mesh budget does not guarantee a mesh fits memory.
 Adjoint tasks retain their existing additional stage allowance. Mesh size and thresholds
 are explicit. Unsupported requests fail before misleading output. Solver failure retains diagnostics without publishing partial success.
+
+Mesh generation, structural and thermal analysis accept closed mesh and field/lattice sources
+through the same faceted reconstruction gate. OpenVDB extraction and Manifold closure validation
+precede the OpenCASCADE transfer; the original mesh/field remains authoritative. Internal fluid
+analysis also accepts a mesh or field when the caller explicitly treats that closed shape as the
+fluid volume and declares planar inlet/outlet ports. Faceted boundary regions set
+`expected_faces: 0` to select every matching coplanar triangle. The engine does not infer lattice
+material behavior, supports, ports or porous flow from geometry.
 
 ## Acceptance
 
