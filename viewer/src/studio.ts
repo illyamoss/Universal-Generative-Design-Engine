@@ -9,7 +9,7 @@ import { disposeObject } from "./scene";
 export type Theme = "light" | "dark";
 
 const palettes = {
-  light: { background: 0xf3f4f5, floor: "#f1f2f3", grid: "#e5e7ea", major: "#d9dde2" },
+  light: { background: 0xf3f4f5, floor: "#f2f3f5", grid: "#c8cfd8", major: "#aeb9c7" },
   dark: { background: 0x171b22, floor: "#1c2129", grid: "#232932", major: "#29313c" },
 };
 

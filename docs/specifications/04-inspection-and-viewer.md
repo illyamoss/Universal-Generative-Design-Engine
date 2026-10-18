@@ -36,6 +36,7 @@ Engineering result artifacts identify scalar/vector quantity, units, selected co
 - **V10:** `X` toggles X-ray without an on-screen X-ray button. Overlapping front and rear parts remain distinguishable in both themes; disabling it or replacing a revision restores the exact source materials and does not alter geometry.
 - **V11:** history exposes every retained revision, its parent relationship and pointer-head names. Historical preview preserves the camera and does not move pointers; following main resumes live updates. Promotion changes `main` only with the current expected revision, and a stale-head conflict leaves both the pointer and displayed scene intact.
 - **V12:** header/footer have no filled backgrounds or separator bars. Model/History open one floating right sidebar at a time; opening/closing it preserves canvas bounds and camera state. The sidebar has internal scrolling and no width slider.
+- **V13:** the light-theme floor grid remains clearly legible against the floor and background while keeping the model visually dominant.
 
 The current field scale uses VTK's built-in lookup table and reports its numeric range. The result artifact is derived evidence, not geometry and not a design revision.
 
@@ -55,3 +56,8 @@ Prior v9 verification: eleven viewer unit tests and eight targeted Chromium scen
 
 
 Earlier verification also recorded a complete 15 scenario Chromium suite, two optional native CAD browser fixtures skipped locally, and successful Python/TypeScript checks and production build. Those results predate this v10 layout refinement. Automated checks were not rerun for v10.
+
+
+## Light-theme grid contrast (v13)
+
+Increase contrast between the light floor and its minor/major grid lines. Keep the light background and floor closely matched, use stronger neutral gray lines, and retain a stronger major line every fifth interval. Dark-theme colors and lighting stay unchanged.
