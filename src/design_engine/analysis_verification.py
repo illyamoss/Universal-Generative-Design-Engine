@@ -23,7 +23,10 @@ def assess_solution(report: dict[str, Any]) -> None:
     elif (
         checks == ["converged", "pass"]
         and report["mesh_adequacy"] == "pass"
-        and (report.get("flow_regime") != "transient" or temporal == "pass")
+        and (
+            report.get("flow_regime", report.get("mechanical_regime")) != "transient"
+            or temporal == "pass"
+        )
     ):
         status = "pass"
     else:
@@ -88,8 +91,22 @@ def assess_refinement(
             report.get("runtime_identity") == reports[0]["runtime_identity"] for report in reports
         )
     )
+    status = "pass" if stable and solved and consistent else "fail"
+    if (
+        stable
+        and consistent
+        and all(
+            report.get("convergence") == "converged"
+            and report.get("conservation", {}).get("status") in {"pass", "not_evaluated"}
+            for report in reports
+        )
+        and any(
+            report.get("conservation", {}).get("status") == "not_evaluated" for report in reports
+        )
+    ):
+        status = "not_evaluated"
     return {
-        "status": "pass" if stable and solved and consistent else "fail",
+        "status": status,
         "input_and_runtime_consistent": consistent,
         "method": "two successive observable differences; no extrapolated error bound",
         "comparisons": comparisons,

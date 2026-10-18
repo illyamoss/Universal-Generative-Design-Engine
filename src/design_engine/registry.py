@@ -146,8 +146,18 @@ class OperationDefinition:
                     )
         if self.backend in {"gmsh", "calculix"}:
             qualification["qualified_scope"] = (
-                "single CAD solid; tetra10; isotropic static elasticity with a fully prescribed boundary face or steady conduction"
+                "C3D10 CAD structural analysis: oriented isotropic/orthotropic materials, bonded planar solid plies, native face pressure, isotropic plasticity, large deformation, implicit dynamics, frictionless same-material penalty contact and steady thermal expansion; fully prescribed support face"
+                if self.name == "analysis.structural"
+                else "single CAD solid; tetra10 mesh or DC3D10 steady isotropic conduction"
             )
+            if self.name == "analysis.structural":
+                qualification["material_load_contract"] = (
+                    "docs/specifications/31-engineering-materials-and-loads.md"
+                )
+                qualification["material_load_native_tests"] = "tests/test_engineering_materials.py"
+                qualification["adequacy_limits"] = (
+                    "Contact, dynamic and large-deformation runs retain convergence but do not claim general conservation/solution adequacy; composite failure/delamination unsupported"
+                )
             qualification["runtime"] = {
                 "image": "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0",
                 "platform": "linux/amd64",

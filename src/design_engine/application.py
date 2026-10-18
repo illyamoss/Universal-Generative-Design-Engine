@@ -1601,6 +1601,20 @@ class Engine:
                 self.artifact(request.workspace_id, obj["native_artifact_id"]),
                 temporary / "source.step",
             )
+            for index, identity in enumerate(arguments.get("contact_object_ids", []), 1):
+                contact_body = next(
+                    (item for item in document["objects"] if item["id"] == identity), None
+                )
+                if contact_body is None:
+                    raise EngineError("not_found", "Contact body must exist in the pinned revision")
+                if contact_body["representation"] != "opencascade_brep":
+                    raise EngineError(
+                        "unsupported_representation", "Contact bodies require authoritative CAD"
+                    )
+                shutil.copyfile(
+                    self.artifact(request.workspace_id, contact_body["native_artifact_id"]),
+                    temporary / f"source_body_{index}.step",
+                )
             (temporary / "request.json").write_text(
                 json.dumps({"name": operation.name, "arguments": arguments}), encoding="utf-8"
             )

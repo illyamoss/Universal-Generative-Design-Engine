@@ -5,7 +5,9 @@ publication with `mesh.generate`, `analysis.structural`, `analysis.thermal` and
 `analysis.fluid_internal`. Optional mesh-refinement studies and scoped numerical adequacy
 evidence follow [29](29-analysis-verification.md).
 
-## Qualified boundary
+The expanded structural contract is [31 — engineering materials and loads](31-engineering-materials-and-loads.md). It supersedes the initial structural restrictions below only for its explicit supported routes.
+
+## Initial qualified boundary
 
 One authoritative, single-solid CAD object per request. Gmsh imports STEP and explicitly
 scales engine mm/Z-up to SI meters/Z-up. It generates quadratic tetrahedra, evaluates

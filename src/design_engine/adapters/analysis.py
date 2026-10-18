@@ -45,7 +45,8 @@ def run(
                 raise AnalysisCancelled("Refinement study cancelled or attempt superseded")
             level = directory / "refinement" / f"level_{index:03}"
             level.mkdir(parents=True)
-            shutil.copyfile(directory / "source.step", level / "source.step")
+            for source in directory.glob("source*.step"):
+                shutil.copyfile(source, level / source.name)
             arguments = {
                 **request["arguments"],
                 "size_mm": size,
@@ -95,7 +96,8 @@ def run(
                 raise AnalysisCancelled("Time-step refinement cancelled or attempt superseded")
             level = directory / "temporal" / f"level_{index:03}"
             level.mkdir(parents=True)
-            shutil.copyfile(directory / "source.step", level / "source.step")
+            for source in directory.glob("source*.step"):
+                shutil.copyfile(source, level / source.name)
             arguments = {
                 **request["arguments"],
                 "size_mm": mesh_size,

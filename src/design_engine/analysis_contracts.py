@@ -1,5 +1,6 @@
 """Explicit units and supported combinations for native engineering analyses."""
 
+import math
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
@@ -97,6 +98,7 @@ class BoundaryRegion(StrictModel):
     coordinate_mm: Finite
     tolerance_mm: float = Field(default=0.001, gt=0, allow_inf_nan=False)
     expected_faces: int = Field(default=1, ge=1)
+    body_index: int = Field(default=0, ge=0)
 
 
 class MeshSettings(StrictModel):
@@ -111,8 +113,14 @@ class MeshSettings(StrictModel):
 class MeshArguments(MeshSettings):
     regions: list[BoundaryRegion] = Field(min_length=1, max_length=32)
 
+    @property
+    def body_count(self) -> int:
+        return 1
+
     @model_validator(mode="after")
     def distinct_regions(self) -> Self:
+        if any(region.body_index >= self.body_count for region in self.regions):
+            raise ValueError("Boundary body_index has no source object")
         names = [region.name.upper() for region in self.regions]
         if len(names) != len(set(names)) or "BODY" in names or "ALLNODES" in names:
             raise ValueError("Region names must be unique ignoring case and not reserved")
@@ -135,16 +143,201 @@ class NodalForce(StrictModel):
     total_n: tuple[Finite, Finite, Finite]
 
 
+class MaterialOrientation(StrictModel):
+    axis_1: tuple[Finite, Finite, Finite] = (1, 0, 0)
+    axis_2: tuple[Finite, Finite, Finite] = (0, 1, 0)
+
+    @model_validator(mode="after")
+    def orthonormal(self) -> Self:
+        if any(abs(sum(x * x for x in axis) - 1) > 1e-9 for axis in (self.axis_1, self.axis_2)):
+            raise ValueError("Material axes must be unit vectors")
+        if abs(sum(x * y for x, y in zip(self.axis_1, self.axis_2, strict=True))) > 1e-9:
+            raise ValueError("Material axes must be orthogonal")
+        return self
+
+
+class PlasticPoint(StrictModel):
+    yield_stress_pa: Positive
+    plastic_strain: Nonnegative
+
+
+class EngineeringMaterial(StrictModel):
+    """Measured material data; a name alone never supplies carbon-fiber properties."""
+
+    kind: Literal["isotropic", "orthotropic"]
+    youngs_moduli_pa: tuple[Positive, Positive, Positive]
+    poisson_ratios: tuple[Finite, Finite, Finite]
+    shear_moduli_pa: tuple[Positive, Positive, Positive]
+    orientation: MaterialOrientation = Field(default_factory=MaterialOrientation)
+    density_kg_m3: Positive | None = None
+    plastic_curve: list[PlasticPoint] = Field(default_factory=list, max_length=1000)
+
+    @model_validator(mode="after")
+    def stable_elasticity(self) -> Self:
+        # Positive definiteness of the orthotropic normal compliance block (Sylvester).
+        e1, e2, e3 = self.youngs_moduli_pa
+        n12, n13, n23 = self.poisson_ratios
+        a, b, c = -n12 * (e2 / e1) ** 0.5, -n13 * (e3 / e1) ** 0.5, -n23 * (e3 / e2) ** 0.5
+        if not all(math.isfinite(v) for v in (a, b, c)):
+            raise ValueError("Elastic compliance exceeds numeric range")
+        if (
+            any(abs(value) >= 1 for value in (a, b, c))
+            or 1 + 2 * a * b * c - a * a - b * b - c * c <= 0
+        ):
+            raise ValueError("Elastic compliance must be positive definite")
+        if self.kind == "isotropic":
+            if not (-1 < n12 < 0.5) or not (e1 == e2 == e3 and n12 == n13 == n23):
+                raise ValueError("Isotropic constants must agree")
+            expected = e1 / (2 * (1 + n12))
+            if any(abs(g / expected - 1) > 1e-9 for g in self.shear_moduli_pa):
+                raise ValueError("Isotropic shear modulus must equal E/(2*(1+nu))")
+        if self.plastic_curve:
+            if self.kind != "isotropic" or self.plastic_curve[0].plastic_strain != 0:
+                raise ValueError("Plasticity requires isotropy and an initial zero plastic strain")
+            if any(
+                b.plastic_strain <= a.plastic_strain or b.yield_stress_pa < a.yield_stress_pa
+                for a, b in zip(self.plastic_curve, self.plastic_curve[1:], strict=False)
+            ):
+                raise ValueError(
+                    "Plastic curve must have increasing strain and nondecreasing stress"
+                )
+        return self
+
+
+class LaminatePly(StrictModel):
+    thickness_mm: Positive
+    material: EngineeringMaterial
+
+
+class SolidLaminate(StrictModel):
+    bottom_z_mm: Finite
+    plies: list[LaminatePly] = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def finite_extent(self) -> Self:
+        if not math.isfinite(self.bottom_z_mm + sum(p.thickness_mm for p in self.plies)):
+            raise ValueError("Laminate extent must be finite")
+        return self
+
+
+class PressureLoad(StrictModel):
+    region: RegionName
+    pressure_pa: Finite  # Positive inward, negative tensile; native follower pressure under NLGEOM.
+
+
+class NonlinearStep(StrictModel):
+    large_deformation: bool = False
+    initial_increment: float = Field(default=0.1, gt=0, le=1, allow_inf_nan=False)
+    minimum_increment: float = Field(default=1e-6, gt=0, le=1, allow_inf_nan=False)
+    maximum_increment: float = Field(default=0.1, gt=0, le=1, allow_inf_nan=False)
+    maximum_increments: int = Field(default=1000, ge=1)
+
+    @model_validator(mode="after")
+    def increments(self) -> Self:
+        if not self.minimum_increment <= self.initial_increment <= self.maximum_increment:
+            raise ValueError("Require minimum <= initial <= maximum increment")
+        return self
+
+
+class MechanicalDynamics(StrictModel):
+    time_step_s: Positive
+    time_steps: int = Field(ge=1, le=10000)
+    initial_velocity_m_s: tuple[Finite, Finite, Finite] = (0, 0, 0)
+
+    @model_validator(mode="after")
+    def finite_duration(self) -> Self:
+        if not math.isfinite(self.time_step_s * self.time_steps):
+            raise ValueError("Dynamic duration must be finite")
+        return self
+
+
+class ContactPair(StrictModel):
+    slave_region: RegionName
+    master_region: RegionName
+    stiffness_pa_m: Positive
+
+
+class Temperature(StrictModel):
+    region: RegionName
+    value_k: Positive
+
+
+class NodalHeat(StrictModel):
+    region: RegionName
+    total_w: Finite
+
+
+class ThermomechanicalLoad(StrictModel):
+    conductivity_w_mk: Positive
+    expansion_per_k: Finite
+    reference_temperature_k: Positive
+    temperatures: list[Temperature] = Field(min_length=1, max_length=32)
+    heat_loads: list[NodalHeat] = Field(default_factory=list, max_length=32)
+
+
 class StructuralArguments(MeshArguments):
     verification: AnalysisVerification | None = None
-    youngs_modulus_pa: Positive
-    poisson_ratio: float = Field(gt=-1, lt=0.5, allow_inf_nan=False)
+    youngs_modulus_pa: Positive | None = None
+    poisson_ratio: float | None = Field(default=None, gt=-1, lt=0.5, allow_inf_nan=False)
+    material: EngineeringMaterial | None = None
+    laminate: SolidLaminate | None = None
+    pressures: list[PressureLoad] = Field(default_factory=list, max_length=32)
+    nonlinear: NonlinearStep | None = None
+    dynamics: MechanicalDynamics | None = None
+    thermal: ThermomechanicalLoad | None = None
+    contact_object_ids: list[str] = Field(default_factory=list, max_length=15)
+    contacts: list[ContactPair] = Field(default_factory=list, max_length=32)
     displacements: list[Displacement] = Field(min_length=1, max_length=32)
     forces: list[NodalForce] = Field(default_factory=list, max_length=32)
+
+    @property
+    def body_count(self) -> int:
+        return 1 + len(self.contact_object_ids)
 
     @model_validator(mode="after")
     def referenced_regions(self) -> Self:
         validate_refinement(self.size_mm, self.verification)
+        legacy = self.youngs_modulus_pa is not None or self.poisson_ratio is not None
+        if sum((legacy, self.material is not None, self.laminate is not None)) != 1:
+            raise ValueError("Supply exactly one legacy isotropic pair, material or laminate")
+        if legacy and (self.youngs_modulus_pa is None or self.poisson_ratio is None):
+            raise ValueError("Supply both Young's modulus and Poisson ratio")
+        materials = (
+            [self.material]
+            if self.material
+            else ([p.material for p in self.laminate.plies] if self.laminate else [])
+        )
+        if any(m.plastic_curve for m in materials) and self.nonlinear is None:
+            raise ValueError("Plasticity requires an explicit nonlinear step")
+        if self.dynamics and (not materials or any(m.density_kg_m3 is None for m in materials)):
+            raise ValueError("Dynamics requires density for every material")
+        if self.dynamics and self.thermal:
+            raise ValueError("Dynamic thermal coupling is not qualified")
+        if self.contact_object_ids and (
+            len(set(self.contact_object_ids + [self.object_id])) != len(self.contact_object_ids) + 1
+            or not self.contacts
+        ):
+            raise ValueError("Contact bodies must be distinct and have contact definitions")
+        if self.contacts and (not self.contact_object_ids or self.nonlinear is None):
+            raise ValueError("Contact requires additional bodies and an explicit nonlinear step")
+        if self.laminate and (self.contacts or self.thermal):
+            raise ValueError("Laminate contact/thermal combinations require separate qualification")
+        names = {region.name for region in self.regions}
+        references = [p.region for p in self.pressures]
+        references += [r for c in self.contacts for r in (c.slave_region, c.master_region)]
+        if self.thermal:
+            references += [t.region for t in self.thermal.temperatures] + [
+                h.region for h in self.thermal.heat_loads
+            ]
+        if any(name not in names for name in references):
+            raise ValueError("Loads and contact must reference declared regions")
+        for contact in self.contacts:
+            by_name = {r.name: r for r in self.regions}
+            if (
+                by_name[contact.slave_region].body_index
+                == by_name[contact.master_region].body_index
+            ):
+                raise ValueError("Contact surfaces must belong to distinct bodies")
         if not any(
             all(value is not None for value in item.values_mm) for item in self.displacements
         ):
@@ -157,16 +350,6 @@ class StructuralArguments(MeshArguments):
         ):
             raise ValueError("Boundary conditions must reference declared regions")
         return self
-
-
-class Temperature(StrictModel):
-    region: RegionName
-    value_k: Positive
-
-
-class NodalHeat(StrictModel):
-    region: RegionName
-    total_w: Finite
 
 
 class ThermalArguments(MeshArguments):

@@ -244,3 +244,19 @@ Treat `succeeded` as “the requested operation completed,” not “the design 
 | “Looks good, ship it.” | “List every mandatory check, its result, evidence revision and any remaining `not_evaluated` item.” |
 
 The shortest reliable prompt is one that leaves the engine free to design the nonessential geometry while making the interfaces, operating conditions and acceptance decision explicit.
+
+
+## Engineering materials and loads
+
+Use `analysis.structural` with the explicit [material/load contract](specifications/31-engineering-materials-and-loads.md).
+For a carbon-fiber part, provide measured E1/E2/E3, nu12/nu13/nu23, G12/G13/G23,
+material axes and each ply's thickness/orientation. Never infer these from appearance or
+from the word “carbon.” Planar solid laminates stack along global Z and must cover the
+part's complete thickness. Declare boundary face counts after ply partitioning.
+Use native `pressures` for actual surface pressure; `forces` denotes equally shared
+nodal force totals. Request `nonlinear` explicitly for plasticity, large deformation or
+contact. Declare contact body IDs, body-indexed regions and penalty stiffness. Dynamics
+needs density and an explicit physical time schedule. `thermal` adds steady conduction
+and expansion using a reference temperature. Inspect archived native increments and
+fields. Convergence alone does not establish composite strength, dynamic adequacy or
+contact accuracy; ask for independent case-specific evidence before accepting a design.
