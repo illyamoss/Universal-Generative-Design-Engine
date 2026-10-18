@@ -407,6 +407,94 @@ def test_internal_flow_turbulence_models(tmp_path, model):
 
 
 @pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_turbulent_mesh_study_rejects_imbalance_and_records_wall_resolution(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    identity = made["outputs"]["duct"]["object_id"]
+    args = internal_fluid(identity, size=2.5)
+    args.update(
+        density_kg_m3=1000,
+        dynamic_viscosity_pa_s=0.001,
+        maximum_elements=200000,
+        turbulence_model="SST",
+        cfl_number=50,
+        slope_limiter="VENKATAKRISHNAN_WANG",
+        residual_target_log10=-6,
+        maximum_iterations=3000,
+        solver_timeout_seconds=120,
+        wall_resolution={
+            "treatment": "standard_wall_function",
+            "minimum_y_plus": 5,
+            "maximum_y_plus": 350,
+        },
+        verification={
+            "mesh_sizes_mm": [2.5, 2.25, 2.0],
+            "quantities": [
+                {
+                    "name": "pressure_maximum",
+                    "field": "Pressure",
+                    "unit": "Pa",
+                    "reduction": "maximum",
+                    "relative_tolerance": 0.05,
+                    "absolute_tolerance": 0.1,
+                },
+                {
+                    "name": "speed_maximum",
+                    "field": "Velocity",
+                    "component": "magnitude",
+                    "unit": "m/s",
+                    "reduction": "maximum",
+                    "relative_tolerance": 0.05,
+                    "absolute_tolerance": 0.001,
+                },
+            ],
+        },
+    )
+    result = engine.analyze(
+        request(
+            workspace,
+            made["result_revision"],
+            "analysis.fluid_internal",
+            args,
+            "sst-wall-mesh-qualification",
+        )
+    )
+    assert result["status"] == "succeeded", json.dumps(result, indent=2)
+    evidence = result["outputs"]["result"]["measurements"]
+    levels = evidence["refinement"]["levels"]
+    assert evidence["mesh_adequacy"] == "fail", json.dumps(
+        {
+            "mesh_adequacy": evidence["mesh_adequacy"],
+            "levels": [
+                {
+                    "elements": level["mesh"]["element_count"],
+                    "residual": level["residual_convergence"],
+                    "balance": level["conservation"]["relative_imbalance"],
+                    "wall": level["wall_resolution"],
+                    "quantities": level["quantities"],
+                }
+                for level in levels
+            ],
+            "comparisons": evidence["refinement"]["comparisons"],
+        },
+        indent=2,
+    )
+    assert evidence["solution_adequacy"] == "fail"
+    assert all(level["wall_resolution"]["status"] == "pass" for level in levels)
+    assert levels[0]["residual_convergence"] == "converged"
+    assert levels[0]["conservation"]["status"] == "pass"
+    assert any(level["conservation"]["status"] == "fail" for level in levels[1:])
+    assert all(
+        sample["evaluated_sample_count"] > 0
+        and sample["zero_y_plus_count"] > 0
+        and sample["y_plus"]["positive_p05"] >= 5
+        and sample["y_plus"]["maximum"] <= 350
+        for level in levels
+        for sample in level["wall_resolution"]["samples"]
+    )
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
 @pytest.mark.parametrize("turbulence_model", ["none", "SST"])
 def test_internal_flow_transient_time_domain(tmp_path, turbulence_model):
     engine, workspace, revision = start(tmp_path)
@@ -517,6 +605,125 @@ def test_transient_time_step_refinement_rejects_unstable_unbalanced_solution(tmp
         assert "temporal/level_000/request.json" in names
         assert "temporal/level_001/request.json" in names
         assert "temporal/level_002/request.json" in names
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_transient_laminar_startup_passes_time_step_stability(tmp_path):
+    import pyvista as pv
+
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    identity = made["outputs"]["duct"]["object_id"]
+    args = internal_fluid(identity, size=1.7)
+    args["transient"] = {"time_step_s": 0.01, "time_steps": 20, "inner_iterations": 400}
+    args["initial_velocity_m_s"] = [0, 0, 0]
+    args["cfl_number"] = 500
+    args["regions"][0].update(
+        velocity_m_s=[2.25, 0, 0],
+        velocity_profile={
+            "center_mm": [0, 5, 5],
+            "axis_u": [0, 1, 0],
+            "axis_v": [0, 0, 1],
+            "half_widths_mm": [5, 5],
+        },
+    )
+    args["verification"] = {
+        "time_step_refinement_factors": [1, 2, 4],
+        "quantities": [
+            {
+                "name": "final_pressure_maximum",
+                "field": "Pressure",
+                "unit": "Pa",
+                "reduction": "maximum",
+                "time_reduction": "final",
+                "relative_tolerance": 0.05,
+                "absolute_tolerance": 0.1,
+            },
+            {
+                "name": "final_speed_maximum",
+                "field": "Velocity",
+                "component": "magnitude",
+                "unit": "m/s",
+                "reduction": "maximum",
+                "time_reduction": "final",
+                "relative_tolerance": 0.05,
+                "absolute_tolerance": 0.001,
+            },
+        ],
+    }
+    args.pop("inlet_velocity_m_s")
+    args.pop("outlet_pressure_pa")
+    result = engine.analyze(
+        request(
+            workspace,
+            made["result_revision"],
+            "analysis.fluid_internal",
+            args,
+            "transient-laminar-stability",
+        )
+    )
+    assert result["status"] == "succeeded", json.dumps(
+        {"error": result.get("error"), "measurements": result.get("outputs", {}).get("result", {})},
+        indent=2,
+    )
+    evidence = result["outputs"]["result"]["measurements"]
+    assert evidence["temporal_adequacy"] == "pass", json.dumps(
+        {
+            "temporal_adequacy": evidence["temporal_adequacy"],
+            "comparisons": evidence["temporal_refinement"]["comparisons"],
+            "levels": [
+                {
+                    "factor": level["time_step_refinement_factor"],
+                    "residual": level["residual_convergence"],
+                    "imbalance": level["conservation"]["relative_imbalance"],
+                    "failed_step_balances": sum(
+                        step["status"] != "pass"
+                        for step in level["conservation"]["physical_step_balances"]
+                    ),
+                    "quantities": {
+                        name: quantity["value"] for name, quantity in level["quantities"].items()
+                    },
+                }
+                for level in evidence["temporal_refinement"]["levels"]
+            ],
+        },
+        indent=2,
+    )
+    assert evidence["solution_adequacy"] == "not_evaluated"
+    assert evidence["temporal_refinement"]["same_mesh"] is True
+    assert evidence["temporal_refinement"]["same_physical_duration"] is True
+    assert all(
+        level["residual_convergence"] == "converged" and level["conservation"]["status"] == "pass"
+        for level in evidence["temporal_refinement"]["levels"]
+    )
+    assert [
+        level["time_step_refinement_factor"] for level in evidence["temporal_refinement"]["levels"]
+    ] == [1, 2, 4]
+    assert evidence["temporal_refinement"]["levels"][-1]["time_steps"] == 80
+    assert evidence["quantities"]["final_pressure_maximum"]["physical_time_s"] == pytest.approx(0.2)
+    assert evidence["conservation"]["port_mass_flow_kg_s"]["inlet"] == pytest.approx(1e-4, rel=0.08)
+    grid = pv.read(engine.artifact(workspace, result["outputs"]["result"]["result_artifact_id"]))
+    inlet = np.isclose(grid.points[:, 0], 0, atol=1e-10, rtol=0)
+    outlet = np.isclose(grid.points[:, 0], 0.1, atol=1e-10, rtol=0)
+    pressure_drop = float(
+        grid.point_data["Pressure"][inlet].mean() - grid.point_data["Pressure"][outlet].mean()
+    )
+    expected_pressure_drop = 56.91 * 0.0025 * 1 * 0.1 / (2 * 0.01**2)
+    assert pressure_drop == pytest.approx(expected_pressure_drop, rel=0.15)
+    with zipfile.ZipFile(
+        engine.artifact(workspace, result["outputs"]["result"]["package_artifact_id"])
+    ) as package:
+        assert "inlet.dat" in package.namelist()
+        assert "SPECIFIED_INLET_PROFILE= YES" in package.read("analysis.cfg").decode()
+        for index, last_step in enumerate((19, 39, 79)):
+            prefix = f"temporal/level_{index:03}/"
+            volumes = [
+                name
+                for name in package.namelist()
+                if name.startswith(prefix) and name.endswith(".vtk") and "/surface" not in name
+            ]
+            assert len(volumes) == 2
+            assert prefix + f"flow_{last_step:05}.vtk" in volumes
 
 
 def branched_flow(engine, workspace, revision):

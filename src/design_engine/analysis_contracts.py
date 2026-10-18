@@ -696,6 +696,32 @@ class WallRefinement(StrictModel):
     sampling: int = Field(default=100, ge=2, le=1000)
 
 
+class WallResolutionCriteria(StrictModel):
+    """Acceptance band for SU2's native y-plus result on no-slip surfaces."""
+
+    treatment: Literal["integrate_to_wall", "standard_wall_function"]
+    minimum_y_plus: Positive | None = Field(
+        default=None,
+        description=(
+            "Minimum accepted fifth percentile of positive native Y_Plus samples; "
+            "required for standard wall functions."
+        ),
+    )
+    maximum_y_plus: Positive = Field(
+        description="Maximum accepted positive native Y_Plus sample on the no-slip wall."
+    )
+
+    @model_validator(mode="after")
+    def compatible_band(self) -> Self:
+        if self.treatment == "integrate_to_wall" and self.minimum_y_plus is not None:
+            raise ValueError("Integrate-to-wall criteria do not use a minimum y-plus threshold")
+        if self.treatment == "standard_wall_function" and self.minimum_y_plus is None:
+            raise ValueError("Wall-function criteria require a minimum_y_plus threshold")
+        if self.minimum_y_plus is not None and self.minimum_y_plus >= self.maximum_y_plus:
+            raise ValueError("minimum_y_plus must be below maximum_y_plus")
+        return self
+
+
 class FluidArguments(MeshSettings):
     verification: AnalysisVerification | None = None
     size_mm: Positive
@@ -725,6 +751,10 @@ class FluidArguments(MeshSettings):
     wall_refinement: WallRefinement | None = Field(
         default=None,
         description="Optional Gmsh isotropic wall refinement; not boundary-layer or y-plus certification.",
+    )
+    wall_resolution: WallResolutionCriteria | None = Field(
+        default=None,
+        description="Explicit SU2 native y-plus acceptance band for SA/SST no-slip wall resolution.",
     )
     gradient_method: Literal["GREEN_GAUSS", "WEIGHTED_LEAST_SQUARES"] = Field(
         default="GREEN_GAUSS",
@@ -787,13 +817,13 @@ class FluidArguments(MeshSettings):
             raise ValueError("Fluid analysis requires at least one inlet")
         if not any(region.role == "outlet" for region in self.regions):
             raise ValueError("Fluid analysis requires at least one outlet")
+        if self.wall_resolution is not None and self.turbulence_model == "none":
+            raise ValueError("Wall-resolution criteria require the SA or SST turbulence model")
         inlets = [region for region in self.regions if region.role == "inlet"]
         if any(region.velocity_profile is not None for region in inlets) and (
-            self.turbulence_model != "none" or self.transient is not None
+            self.turbulence_model != "none"
         ):
-            raise ValueError(
-                "Velocity profiles are currently qualified only for steady laminar flow"
-            )
+            raise ValueError("Velocity profiles are currently qualified only for laminar flow")
         outlets = [region for region in self.regions if region.role == "outlet"]
         if len(inlets) == len(outlets) == 1:
             inlet, outlet = inlets[0], outlets[0]

@@ -74,6 +74,7 @@ def quantity_evidence(
     temporal_values=None,
     temporal_sample_count=1,
     time_step_s=None,
+    final_time_step_index=None,
 ):
     quantities = {}
     checks = {}
@@ -88,11 +89,14 @@ def quantity_evidence(
             value, value_index = temporal_values[definition["name"]]
         evidence = {"value": value, "definition": definition}
         if time_step_s is not None:
+            time_step_index = value_index + 1
+            if time_reduction == "final" and final_time_step_index is not None:
+                time_step_index = final_time_step_index
             evidence.update(
                 time_reduction=time_reduction,
                 time_sample_count=temporal_sample_count,
-                time_step_index=value_index + 1,
-                physical_time_s=(value_index + 1) * time_step_s,
+                time_step_index=time_step_index,
+                physical_time_s=time_step_index * time_step_s,
             )
         quantities[definition["name"]] = evidence
         lower, upper = definition.get("minimum"), definition.get("maximum")
@@ -992,12 +996,45 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
             else inlets[0]["velocity_m_s"]
         )
     velocity_init = ", ".join(f"{component:.16g}" for component in initial_velocity)
-    markers = ["wall", *(region["name"] for region in inlets + outlets)]
+    markers = (
+        ["wall"]
+        if turbulence_model != "none"
+        else ["wall", *(region["name"] for region in inlets + outlets)]
+    )
     residual_fields = ["RMS_PRESSURE", "RMS_VELOCITY-X", "RMS_VELOCITY-Y", "RMS_VELOCITY-Z"]
     residual_fields += {"SA": ["RMS_NU_TILDE"], "SST": ["RMS_TKE", "RMS_DISSIPATION"]}.get(
         turbulence_model, []
     )
     target = arguments.get("residual_target_log10", -8)
+    time_observables = (arguments.get("verification") or {}).get("quantities", [])
+    records_all_time_samples = bool(
+        transient
+        and (
+            not time_observables
+            or any(
+                definition.get("time_reduction", "final") in {"minimum", "maximum"}
+                for definition in time_observables
+            )
+        )
+    )
+    if turbulence_model != "none" and transient:
+        volume_frequency = 1 if records_all_time_samples else transient["time_steps"]
+        output_frequency = f"( {volume_frequency}, 1, 1 )"
+        output_files = "( PARAVIEW_ASCII, SURFACE_PARAVIEW_ASCII, CSV )"
+    elif turbulence_model != "none":
+        output_frequency = f"( {arguments['maximum_iterations']}, {arguments['maximum_iterations']}, {arguments['maximum_iterations']} )"
+        output_files = "( PARAVIEW_ASCII, SURFACE_PARAVIEW_ASCII, CSV )"
+    else:
+        output_frequency = str(
+            arguments["maximum_iterations"]
+            if not transient
+            else 1
+            if records_all_time_samples
+            else transient["time_steps"]
+        )
+        output_files = (
+            "( RESTART, PARAVIEW_ASCII, CSV )" if adjoint_ready else "( PARAVIEW_ASCII, CSV )"
+        )
     configuration = [
         f"SOLVER= {solver}",
         "MATH_PROBLEM= DIRECT",
@@ -1010,7 +1047,7 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
         "VISCOSITY_MODEL= CONSTANT_VISCOSITY",
         f"MU_CONSTANT= {arguments['dynamic_viscosity_pa_s']:.16g}",
         f"REF_AREA= {arguments.get('reference_area_m2', 1.0):.16g}",
-        f"REF_LENGTH_MOMENT= {arguments.get('moment_reference_length_m', 1.0):.16g}",
+        f"REF_LENGTH= {arguments.get('moment_reference_length_m', 1.0):.16g}",
         *[
             f"REF_ORIGIN_MOMENT_{axis}= {value:.16g}"
             for axis, value in zip(
@@ -1048,11 +1085,9 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
         "CONV_FILENAME= history",
         "SOLUTION_FILENAME= flow",
         "VOLUME_FILENAME= flow",
-        f"OUTPUT_WRT_FREQ= {arguments['maximum_iterations'] if not transient else 1}",
+        f"OUTPUT_WRT_FREQ= {output_frequency}",
         "WRT_VOLUME_OVERWRITE= YES",
-        "OUTPUT_FILES= ( RESTART, PARAVIEW_ASCII, CSV )"
-        if adjoint_ready
-        else "OUTPUT_FILES= ( PARAVIEW_ASCII, CSV )",
+        f"OUTPUT_FILES= {output_files}",
     ]
     if any(region.get("velocity_profile") for region in inlets):
         configuration.extend(["SPECIFIED_INLET_PROFILE= YES", "INLET_FILENAME= inlet.dat"])
@@ -1066,6 +1101,16 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
                 f"MARKER_INLET_TURBULENT= ( {', '.join(turbulence_markers)} )",
             ]
         )
+        wall_resolution = arguments.get("wall_resolution")
+        if wall_resolution and wall_resolution["treatment"] == "standard_wall_function":
+            configuration.extend(
+                [
+                    "MARKER_WALL_FUNCTIONS= ( wall, STANDARD_WALL_FUNCTION )",
+                    "WALLMODEL_MINYPLUS= 5.0",
+                    "WALLMODEL_MAXITER= 200",
+                    "WALLMODEL_RELFAC= 0.5",
+                ]
+            )
     if transient:
         configuration.extend(
             [
@@ -1105,13 +1150,21 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
         raise ValueError("SU2 did not complete a valid solution; inspect solver.log")
     history_path = Path("history.csv")
     if transient:
-        flow_paths = sorted(
+        written_flow_paths = sorted(
             Path(".").glob("flow_*.vtk"),
             key=lambda path: int(path.stem.removeprefix("flow_")),
         )
-        flow_path = flow_paths[-1] if flow_paths else Path("flow.vtk")
-        if len(flow_paths) != transient["time_steps"]:
-            raise ValueError("SU2 did not write one volume solution for every requested time step")
+        if not written_flow_paths:
+            raise ValueError("SU2 did not write its transient volume solution")
+        flow_path = written_flow_paths[-1]
+        if records_all_time_samples:
+            if len(written_flow_paths) != transient["time_steps"]:
+                raise ValueError(
+                    "SU2 did not write one volume solution for every requested time step"
+                )
+            flow_paths = written_flow_paths
+        else:
+            flow_paths = [flow_path]
     else:
         flow_paths = []
         flow_path = Path("flow.vtk")
@@ -1244,6 +1297,83 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
             "minimum": np.min(array, axis=0).tolist(),
             "maximum": np.max(array, axis=0).tolist(),
         }
+    wall_resolution_evidence = None
+    if turbulence_model != "none":
+        surface_paths = sorted(
+            Path(".").glob("surface*.vtk"),
+            key=lambda path: [int(value) for value in re.findall(r"\d+", path.stem)],
+        )
+        if not surface_paths:
+            raise ValueError("SU2 did not produce the requested wall surface fields")
+        wall_samples = []
+        for index, path in enumerate(surface_paths):
+            surface = meshio.read(path)
+            y_plus_name = next(
+                (
+                    name
+                    for name in surface.point_data
+                    if name.casefold().replace("_", "") == "yplus"
+                ),
+                None,
+            )
+            if y_plus_name is None:
+                raise ValueError("SU2 wall surface is missing its native Y_Plus field")
+            y_plus = np.asarray(surface.point_data[y_plus_name], dtype=float).reshape(-1)
+            if not len(y_plus) or not np.isfinite(y_plus).all() or np.any(y_plus < 0):
+                raise ValueError("SU2 wall surface returned invalid Y_Plus values")
+            # SU2 writes zero at wall-wall intersection vertices, where no unique wall normal
+            # exists. Keep their count visible, but evaluate the wall-function band on the
+            # positive native samples rather than allowing those measure-zero edges to dominate
+            # a low percentile on a coarse surface mesh.
+            positive_y_plus = y_plus[y_plus > 0]
+            if not len(positive_y_plus):
+                raise ValueError("SU2 wall surface contains no positive Y_Plus samples")
+            wall_samples.append(
+                {
+                    "time_step_index": index + 1 if transient else None,
+                    "physical_time_s": (index + 1) * transient["time_step_s"]
+                    if transient
+                    else None,
+                    "sample_count": int(len(y_plus)),
+                    "zero_y_plus_count": int(len(y_plus) - len(positive_y_plus)),
+                    "evaluated_sample_count": int(len(positive_y_plus)),
+                    "y_plus": {
+                        "minimum": float(np.min(y_plus)),
+                        "positive_p05": float(np.quantile(positive_y_plus, 0.05)),
+                        "positive_median": float(np.quantile(positive_y_plus, 0.5)),
+                        "positive_p95": float(np.quantile(positive_y_plus, 0.95)),
+                        "maximum": float(np.max(y_plus)),
+                    },
+                }
+            )
+        if transient and len(wall_samples) != transient["time_steps"]:
+            raise ValueError("SU2 did not return wall-resolution evidence for every time step")
+        criterion = arguments.get("wall_resolution")
+        if criterion:
+            passing = all(
+                (
+                    sample["y_plus"]["maximum"] <= criterion["maximum_y_plus"]
+                    and (
+                        criterion["minimum_y_plus"] is None
+                        or sample["y_plus"]["positive_p05"] >= criterion["minimum_y_plus"]
+                    )
+                )
+                for sample in wall_samples
+            )
+            wall_status = "pass" if passing else "fail"
+        else:
+            wall_status = "not_evaluated"
+        wall_resolution_evidence = {
+            "status": wall_status,
+            "treatment": criterion["treatment"] if criterion else "not_declared",
+            "method": "SU2 native Y_Plus field on no-slip wall surface",
+            "criteria": criterion,
+            "zero_value_handling": "zero-valued wall-wall intersection vertices are reported and excluded from band statistics",
+            "minimum_threshold_statistic": "positive-sample p05",
+            "maximum_threshold_statistic": "positive-sample maximum",
+            "samples": wall_samples,
+            "time_scope": "all completed physical steps" if transient else "steady solution",
+        }
     temporal_values = {}
     if transient and any(
         definition.get("time_reduction", "final") in {"minimum", "maximum"}
@@ -1284,6 +1414,7 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
         "gradient_method": arguments.get("gradient_method", "GREEN_GAUSS"),
         "solver_timeout_seconds": arguments.get("solver_timeout_seconds", 150),
         "wall_refinement": arguments.get("wall_refinement"),
+        "wall_resolution": wall_resolution_evidence,
         "step_final_log10_residuals": step_residuals,
         "conservation": conservation,
         "flow_regime": "transient" if transient else "steady",
@@ -1301,6 +1432,7 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
             temporal_values=temporal_values if transient else None,
             temporal_sample_count=len(flow_paths) if transient else 1,
             time_step_s=transient["time_step_s"] if transient else None,
+            final_time_step_index=transient["time_steps"] if transient else None,
         ),
     }
 

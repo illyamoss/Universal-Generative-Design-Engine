@@ -72,7 +72,7 @@ Keep process success, solver completion, residual convergence, mesh quality, mes
 - SU2 retains every active pressure, velocity and selected turbulence equation residual. Steady convergence requires all active residuals at or below `residual_target_log10` (default −8). Transient completion retains its existing `time_domain_completed` state and separately reports the final inner residuals for **every** physical step; completion alone cannot imply converged inner steps.
 - SU2's native `MARKER_ANALYZE` integrations supply signed per-port mass flows in kg/s. SU2's convention is positive inward. Check global mass balance and intended net port directions; transient evidence includes a balance for each physical step. These marker integrals measure the exported physical flow, so residual convergence can coexist with a failed conservation check. The current check is global across volumes, not a separate balance certificate for each disconnected component.
 - Balance scale is half the Euclidean norm of the componentwise sums of absolute contributions. Require absolute imbalance <= the unit-specific absolute tolerance + relative tolerance × scale. Default relative tolerance is 1%; absolute defaults are 1e-10 N/N·m/W and 1e-12 kg/s. Inputs key absolute tolerances by unit; reports include net, scale, convention and thresholds. Zero throughput is not accepted as valid inlet/outlet flow.
-- `solution_adequacy` passes only when convergence, conservation and mesh adequacy pass for the declared spatial quantities. Transient solutions also require the requested temporal study. Any failed numerical check makes it fail; missing spatial or temporal evidence remains `not_evaluated`. Turbulence wall resolution, modeling assumptions, constitutive validity, local singularities and operating-condition suitability are outside this numerical pass.
+- `solution_adequacy` passes only when convergence, conservation and mesh adequacy pass for the declared spatial quantities. Transient solutions also require the requested temporal study. SA/SST additionally require declared wall-resolution criteria and passing native SU2 `Y_Plus` evidence at every saved physical step; absent criteria leave adequacy `not_evaluated`. Any failed numerical check makes it fail; missing spatial or temporal evidence remains `not_evaluated`. These checks do not validate turbulence-model assumptions, constitutive validity, local singularities or operating-condition suitability.
 - Optional minimum/maximum quantity limits produce separate `requirement_checks` and `requirement_satisfaction`, scoped to **only** those supplied limits. No supplied limits means `not_evaluated`. A limit pass is not design approval and does not override inadequate numerical evidence.
 
 SU2 FDS accepts explicit `spatial_order: 1|2`, default 2. First order disables MUSCL; second order enables it with the requested existing slope limiter. No automatic fallback changes accuracy. The angled branch fixture improves all-equation residual convergence from the former second-order/1,000-iteration run to a converged explicitly requested first-order/2,500-iteration run at unchanged −8 target. Its intentionally coarse mesh **still fails mass balance** and must report failed solution adequacy. This fixture qualifies honest convergence improvement and rejection of inadequate flow, not an engineering-approved branching design. Independent VTK port-surface integration checks native SU2 flux units/signs.
@@ -99,8 +99,42 @@ cannot pass mesh adequacy. Adjoint runs inherit the same explicit primal configu
 Acceptance: a real Gmsh/SU2 duct comparison preserves analytic domain volume/bounds, retains
 both requested reconstruction methods and produces shorter surface edges and more volume
 elements with wall refinement. Invalid ratios, distances, sampling and methods fail at the
-contract boundary. Existing coarse branch and transient rejection cases remain valid;
-these controls alone do not qualify an adequate branching or turbulent design.
+contract boundary. Isotropic mesh sizing does not create a boundary-layer mesh; a separate
+native wall-output check is required for RANS resolution evidence.
+
+## Turbulent wall-resolution and transient flow evidence
+
+SA/SST requests may declare `wall_resolution`:
+
+```json
+{
+  "treatment": "standard_wall_function",
+  "minimum_y_plus": 5,
+  "maximum_y_plus": 350
+}
+```
+
+The worker reads SU2's native `Y_Plus` field on the plotted no-slip wall. It reports raw
+minimum/maximum, p05/median/p95 of positive values, evaluated and zero-valued sample counts,
+criteria, and steady/transient time scope. Zero values are reported and excluded from band
+statistics because SU2 emits them at wall-wall intersection vertices, where no unique wall
+normal exists. A declared minimum is checked against positive-sample p05 and the declared
+maximum against the maximum positive sample. `standard_wall_function` selects SU2's native
+wall treatment; `integrate_to_wall` does not. For transient RANS, the criterion must pass at
+every physical step. The bands are caller-declared acceptance criteria, not universal y-plus
+limits or turbulence-model validation.
+
+For transient studies that explicitly request only final-time observables, SU2 writes the final
+volume field per temporal level while preserving every physical-step residual, mass-balance
+record and history. Requests without declared observables preserve the existing per-step volume
+outputs. Time-minimum/maximum observables require a volume field at every step. Turbulent wall
+resolution output remains per step. The report records the actual final physical time even when
+only that final volume field is archived.
+
+Wall-compatible rectangular-biquadratic inlet profiles are accepted for laminar steady or
+transient flow. They are fixed in time and sampled on each generated inlet mesh. Turbulent
+profile combinations remain unsupported. This enables a controlled laminar start-up benchmark
+without changing boundary data automatically.
 
 Native sizing follows [Gmsh Distance and Threshold fields](https://gmsh.info/doc/texinfo/gmsh.html#Mesh-size-fields).
 
@@ -113,9 +147,10 @@ Required acceptance:
 1. Real three-mesh axial/thermal runs meet 200 MPa / 400 K analytical expectations, pass balance and stability, retain all levels and select finest results. HTTP and idempotent replay preserve revision identity and package checksums.
 2. Real four-mesh bending agrees with the beam reference within 5%, has two final successive changes within 2%, and passes force/moment balance.
 3. Real fluid refinement retains all SU2 inputs/histories and rejects quantities that change beyond the requested tolerance. The angled branch tests both the original nonconverged case and explicitly converged first-order case, independently checks port integration and rejects failed mass balance.
-4. A real transient study preserves physical duration, fixes mesh identity, reports peak-time evidence and rejects unstable quantities, changed runtime/source, nonconverged inner steps or failed balance. The current native duct fixture is expected to fail temporal stability and mass balance; this qualifies rejection, not a passing transient design. Spatial and temporal orchestration can be combined without mixing their comparison basis.
-5. Stable values cannot hide nonconvergence, imbalance, repeated element counts, changed runtime/source identity, insufficient levels or nonfinite arithmetic. Single-mesh/transient completion never creates a false adequacy pass.
-6. A real later-level mesh-budget failure publishes diagnostics without partial solution artifacts; cancellation/failure orchestration and attempt-lease renewal preserve recovery semantics.
+4. A laminar duct start-up case passes three time-step levels at 0.01/0.005/0.0025 s over 0.2 s, all-step residual and 1% mass-balance checks, and the square-duct pressure-drop reference within 15%. Its spatial adequacy remains `not_evaluated`; the separate coarse transient rejection fixture remains required.
+5. The turbulent duct wall-function study records native y-plus evidence and rejects its fine-mesh levels because they fail the unchanged 1% mass-balance and declared observable-stability checks. This qualifies wall reporting and honest rejection, not a passing turbulent reference. A passing mesh-stable turbulent reference remains unqualified.
+6. Stable values cannot hide nonconvergence, imbalance, repeated element counts, changed runtime/source identity, insufficient levels or nonfinite arithmetic. Single-mesh/transient completion never creates a false adequacy pass.
+7. A real later-level mesh-budget failure publishes diagnostics without partial solution artifacts; cancellation/failure orchestration and attempt-lease renewal preserve recovery semantics.
 
 Native tests run in the existing required Linux analysis CI job; local native results do not imply the remote job passed. Full production-design validation still requires appropriately chosen observables, boundary/material/model evidence and any necessary temporal, turbulence or component-local qualification.
 
@@ -138,7 +173,8 @@ still fail default mass balance; the 2 mm run converges but has about 24.3% imba
 First-order Green–Gauss with a 0.5 wall-size ratio and 2 mm transition distance also fails
 balance at 3 and 2.5 mm; its 2 mm run exceeds the existing 150-second solver timeout and
 returns diagnostic failure. No tolerances or method are changed in response. An adequate
-branching-flow reference and turbulence wall-resolution evidence remain unfinished.
+branching-flow reference remains unfinished; subsequent work records native RANS wall
+resolution but does not qualify a passing turbulent design.
 
 The affected analysis, optimization, contract, verification and job/recovery suites pass
 locally with required native dependencies: 99 tests in 571.50 seconds. Ruff formatting,
@@ -181,8 +217,8 @@ tolerance 1e-8). Invalid frames fail validation; geometry/profile incompatibilit
 meshing with diagnostic artifacts and no partial result. When any inlet uses a profile,
 the native file also retains the declared uniform data for other inlets. Profile inputs,
 sampling metadata, exact worker source and native file remain in the checksummed package.
-The qualified profile scope is steady laminar flow; turbulent/transient profile requests
-and profile-based adjoint derivatives reject explicitly pending their own qualification.
+The qualified profile scope is steady and transient laminar flow; turbulent profiles and
+profile-based adjoint derivatives reject explicitly pending their own qualification.
 Existing uniform-boundary turbulent/transient and FFD-adjoint support is unchanged.
 
 The native SU2 `VENKATAKRISHNAN_WANG` limiter is explicitly selectable. A steady initial
@@ -197,7 +233,8 @@ stricter absolute native residual target; residual convergence alone remains ins
 
 Steady runs write volume fields at their final solution instead of overwriting large
 volume files every iteration; native history still retains iterations and final fields
-remain mandatory. Transient output still writes every physical step for temporal evidence.
+remain mandatory. Transient runs retain every volume step when a temporal minimum or maximum
+is requested; final-only observables retain the final volume field and the full per-step history.
 
 Acceptance requires all three levels to converge at -12, pass the unchanged 1% mass
 balance limit, and pass both final pressure-peak and velocity-peak changes at the unchanged
@@ -220,3 +257,43 @@ passed. Viewer and unrelated native geometry suites were not rerun for this slic
 Native data format and limiter behavior follow the pinned
 [SU2 configuration template](https://github.com/su2code/SU2/blob/v8.5.0/config_template.cfg)
 and [native inlet data handling](https://github.com/su2code/SU2/blob/v8.5.0/SU2_CFD/include/solvers/CFVMFlowSolverBase.inl).
+
+## Turbulent and transient qualification · 2026-10-18
+
+`FluidArguments.wall_resolution` selects `integrate_to_wall` or SU2's native
+`standard_wall_function` and provides an explicit y-plus band. The analysis worker now records
+SU2's native wall field, reports positive-sample p05/median/p95 and maximum plus zero-valued
+intersection counts, checks minimum against positive p05 and maximum against the maximum
+positive sample, and makes missing/failed RANS wall evidence affect adequacy. For turbulent
+transient runs the check covers every physical step. Zero samples remain visible in the report;
+only their distribution statistic is excluded because they lie on wall-wall intersection
+vertices. This is the measured wall-output evidence, not a boundary-layer mesh generator.
+
+The real SST square-duct mesh study used `[2.5, 2.25, 2.0]` mm, CFL 50, second-order FDS with
+the Wang limiter, target residual −6, and the declared y-plus band `[5, 350]`. All three levels
+converged and passed that wall band. The coarse level's mass imbalance was 0.56%, while the two
+finer levels were 3.46% and 1.40%; the pressure maxima changed 18.24% and 14.48%, and velocity
+maxima 6.97% and 6.39%. The study and solution therefore fail adequacy. A mesh-stable, balanced
+turbulent reference case remains unqualified; wall evidence or solver exit is not a substitute.
+
+The transient reference is a 100 × 10 × 10 mm laminar duct with a fixed wall-compatible
+rectangular-biquadratic inlet, density 1 kg/m³, viscosity 0.0025 Pa·s, and a 0.2 s physical
+duration. SU2 passes factors `[1, 2, 4]` at 0.01, 0.005 and 0.0025 s with 400 inner iterations,
+CFL 500 and the unchanged −8 residual target. Every physical step converges and has less than
+1% mass imbalance; the largest per-step imbalances are 0.863%, 0.877% and 0.884%. Final pressure
+and speed maxima change by less than 0.001% over both final successive pairs. The measured inlet
+mass flow is 9.348e-5 kg/s against the analytic 1e-4 kg/s profile flow, and the independently
+measured inlet/outlet pressure drop is 76.93 Pa against the fully developed square-duct
+reference of 71.14 Pa (8.1% difference). This qualifies this fixed-mesh time-step study and its
+laminar reference only; `solution_adequacy` correctly remains `not_evaluated` because no spatial
+mesh-refinement study was requested.
+
+Explicit final-only temporal observables now archive the final volume solution per level while
+preserving all step residual, conservation and solver-history records; the initial volume snapshot
+may also be emitted by SU2. Requests for time-minimum/maximum observables and transient requests
+without declared observables retain every volume step.
+The native tests verify both storage paths, preserve the existing unstable transient rejection
+case, validate transient laminar profiles, and ensure a failed turbulent mesh study cannot pass.
+The 64 contract/verification tests and seven selected real SU2 cases passed locally. Ruff format,
+Ruff lint, strict mypy and whitespace checks passed. Broader job/recovery and the full native
+analysis regression suites, viewer checks, and remote CI were not rerun for this slice.

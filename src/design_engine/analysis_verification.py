@@ -13,11 +13,14 @@ def assess_solution(report: dict[str, Any]) -> None:
         report.get("conservation", {}).get("status"),
     ]
     temporal = report.get("temporal_adequacy", "not_evaluated")
+    turbulent = report.get("turbulence_model", "none") != "none"
+    wall_status = (report.get("wall_resolution") or {}).get("status", "not_evaluated")
     if (
         "not_converged" in checks
         or "fail" in checks
         or report["mesh_adequacy"] == "fail"
         or temporal == "fail"
+        or (turbulent and wall_status == "fail")
     ):
         status = "fail"
     elif (
@@ -27,6 +30,7 @@ def assess_solution(report: dict[str, Any]) -> None:
             report.get("flow_regime", report.get("mechanical_regime")) != "transient"
             or temporal == "pass"
         )
+        and (not turbulent or wall_status == "pass")
     ):
         status = "pass"
     else:
@@ -34,8 +38,9 @@ def assess_solution(report: dict[str, Any]) -> None:
     report["solution_adequacy"] = status
     report["solution_adequacy_scope"] = (
         "Declared observables, residuals, global balance and spatial mesh stability only; "
-        "transient adequacy also requires the requested time-step study. This does not validate "
-        "modeling assumptions, local singularities or turbulence wall resolution."
+        "transient adequacy also requires the requested time-step study, and turbulent RANS "
+        "requires its declared SU2 wall-resolution band. This does not validate modeling "
+        "assumptions, local singularities or unmodeled physics."
     )
 
 
@@ -105,6 +110,11 @@ def assess_refinement(
         )
     ):
         status = "not_evaluated"
+    wall_status = _wall_resolution_status(reports)
+    if wall_status == "fail":
+        status = "fail"
+    elif wall_status == "not_evaluated":
+        status = "not_evaluated"
     return {
         "status": status,
         "input_and_runtime_consistent": consistent,
@@ -112,6 +122,7 @@ def assess_refinement(
         "comparisons": comparisons,
         "levels": reports,
         "scope": "Only the selected quantities and requested mesh sequence",
+        "wall_resolution_status": wall_status,
     }
 
 
@@ -194,6 +205,11 @@ def assess_temporal_refinement(
         )
     ):
         status = "not_evaluated"
+    wall_status = _wall_resolution_status(reports)
+    if wall_status == "fail":
+        status = "fail"
+    elif wall_status == "not_evaluated":
+        status = "not_evaluated"
     return {
         "status": status,
         "input_and_runtime_consistent": consistent,
@@ -205,7 +221,18 @@ def assess_temporal_refinement(
         "comparisons": comparisons,
         "levels": reports,
         "scope": "Only the selected time observables and requested time-step sequence",
+        "wall_resolution_status": wall_status,
     }
+
+
+def _wall_resolution_status(reports: list[dict[str, Any]]) -> str:
+    turbulent = [report for report in reports if report.get("turbulence_model", "none") != "none"]
+    if not turbulent:
+        return "not_required"
+    statuses = [(report.get("wall_resolution") or {}).get("status") for report in turbulent]
+    if "fail" in statuses:
+        return "fail"
+    return "pass" if statuses and all(status == "pass" for status in statuses) else "not_evaluated"
 
 
 def _factors_increase(factors: list[Any]) -> bool:

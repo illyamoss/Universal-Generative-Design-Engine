@@ -298,6 +298,43 @@ def test_explicit_flow_gradient_and_wall_sizing_contract(method):
     assert arguments.verification is None
 
 
+def test_fluid_wall_resolution_contract_requires_turbulence_and_valid_y_plus_band():
+    arguments = FluidArguments.model_validate(
+        {
+            **fluid_arguments(),
+            "turbulence_model": "SST",
+            "wall_resolution": {
+                "treatment": "standard_wall_function",
+                "minimum_y_plus": 30,
+                "maximum_y_plus": 100,
+            },
+        }
+    )
+    assert arguments.wall_resolution is not None
+    assert arguments.wall_resolution.maximum_y_plus == 100
+    with pytest.raises(ValidationError, match="require the SA or SST"):
+        FluidArguments.model_validate(
+            {
+                **fluid_arguments(),
+                "wall_resolution": {
+                    "treatment": "integrate_to_wall",
+                    "maximum_y_plus": 1,
+                },
+            }
+        )
+    with pytest.raises(ValidationError, match="require a minimum_y_plus"):
+        FluidArguments.model_validate(
+            {
+                **fluid_arguments(),
+                "turbulence_model": "SA",
+                "wall_resolution": {
+                    "treatment": "standard_wall_function",
+                    "maximum_y_plus": 100,
+                },
+            }
+        )
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -377,14 +414,7 @@ def test_analysis_resource_budgets_require_positive_integers(change):
         FluidArguments.model_validate({**fluid_arguments(), **change})
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"turbulence_model": "SA"},
-        {"transient": {"time_step_s": 0.001, "time_steps": 2, "inner_iterations": 100}},
-    ],
-)
-def test_unqualified_profile_solver_combinations_are_rejected(change):
+def test_turbulent_profile_solver_combinations_are_rejected():
     data = fluid_arguments()
     data["regions"][0]["velocity_profile"] = {
         "center_mm": [0, 5, 5],
@@ -392,5 +422,23 @@ def test_unqualified_profile_solver_combinations_are_rejected(change):
         "axis_v": [0, 0, 1],
         "half_widths_mm": [5, 5],
     }
-    with pytest.raises(ValidationError, match="steady laminar"):
-        FluidArguments.model_validate({**data, **change})
+    with pytest.raises(ValidationError, match="laminar flow"):
+        FluidArguments.model_validate({**data, "turbulence_model": "SA"})
+
+
+def test_wall_compatible_laminar_profile_can_be_time_dependent():
+    data = fluid_arguments()
+    data["regions"][0]["velocity_profile"] = {
+        "center_mm": [0, 5, 5],
+        "axis_u": [0, 1, 0],
+        "axis_v": [0, 0, 1],
+        "half_widths_mm": [5, 5],
+    }
+    arguments = FluidArguments.model_validate(
+        {
+            **data,
+            "transient": {"time_step_s": 0.001, "time_steps": 2},
+        }
+    )
+    assert arguments.transient is not None
+    assert arguments.regions[0].velocity_profile is not None

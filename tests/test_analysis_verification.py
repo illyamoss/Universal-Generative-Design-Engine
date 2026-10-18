@@ -116,6 +116,21 @@ def test_single_mesh_and_transient_completion_cannot_imply_adequacy():
     assert single["solution_adequacy"] == "pass"
 
 
+@pytest.mark.parametrize(
+    ("wall_status", "expected"),
+    [("pass", "pass"), ("fail", "fail"), ("not_evaluated", "not_evaluated")],
+)
+def test_turbulent_solution_adequacy_requires_native_wall_resolution(wall_status, expected):
+    single = report()
+    single.update(
+        mesh_adequacy="pass",
+        turbulence_model="SST",
+        wall_resolution={"status": wall_status},
+    )
+    assess_solution(single)
+    assert single["solution_adequacy"] == expected
+
+
 def temporal_report(value=1.0, factor=1, *, duration=0.004, mesh="same-mesh"):
     result = report(value)
     result.update(
