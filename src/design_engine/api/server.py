@@ -407,6 +407,15 @@ def build_app(data_root: Path | None = None) -> FastAPI:
                 status_code=404, detail={"code": exc.code, "message": str(exc)}
             ) from exc
 
+    @app.get("/api/workspaces/{workspace_id}/revisions")
+    def get_revision_history(workspace_id: str) -> dict[str, Any]:
+        try:
+            return engine.revision_history(workspace_id)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=404, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
+
     @app.get("/api/workspaces/{workspace_id}/artifacts/{artifact_id}")
     def get_artifact(workspace_id: str, artifact_id: str) -> FileResponse:
         try:

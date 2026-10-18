@@ -1,5 +1,9 @@
 import * as THREE from "three";
 import { RectAreaLightUniformsLib } from "three/addons/lights/RectAreaLightUniformsLib.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { disposeObject } from "./scene";
 
 export type Theme = "light" | "dark";
@@ -105,6 +109,8 @@ export class Studio {
   private readonly key = new THREE.DirectionalLight(0xfff8f0, 2.2);
   private readonly softbox = new THREE.RectAreaLight(0xffffff, 1.8, 1, 1);
   private readonly fill = new THREE.HemisphereLight(0xe5edfa, 0x7a8492, 0.9);
+  private readonly composer: EffectComposer;
+  private readonly outline: OutlinePass;
   private floor: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial> | null = null;
   private diagonal = 1;
   private readonly center = new THREE.Vector3();
@@ -131,7 +137,25 @@ export class Studio {
     this.scene.environmentIntensity = 0.45;
     this.scene.environmentRotation.x = Math.PI / 2;
     this.scene.add(this.key, this.key.target, this.softbox, this.fill);
+    this.composer = new EffectComposer(renderer);
+    this.composer.addPass(new RenderPass(scene, camera));
+    this.outline = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
+    this.outline.edgeStrength = 3;
+    this.outline.edgeThickness = 1.5;
+    this.outline.pulsePeriod = 0;
+    this.outline.visibleEdgeColor.set(0x3d7cad);
+    this.outline.hiddenEdgeColor.set(0x8bb4d3);
+    this.composer.addPass(this.outline);
+    this.composer.addPass(new OutputPass());
     this.setTheme("light");
+  }
+
+  resize(width: number, height: number): void {
+    this.composer.setSize(width, height);
+  }
+
+  highlight(object: THREE.Object3D | null): void {
+    this.outline.selectedObjects = object ? [object] : [];
   }
 
   setTheme(theme: Theme): void {
@@ -204,7 +228,7 @@ export class Studio {
   }
 
   render(): void {
-    this.renderer.render(this.scene, this.camera);
+    this.composer.render();
   }
 
   dispose(): void {
@@ -213,5 +237,7 @@ export class Studio {
     this.environment.dispose();
     this.scene.remove(this.key, this.key.target, this.softbox, this.fill);
     this.key.shadow.map?.dispose();
+    this.outline.dispose();
+    this.composer.dispose();
   }
 }

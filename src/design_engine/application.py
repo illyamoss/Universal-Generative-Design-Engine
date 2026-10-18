@@ -199,8 +199,9 @@ class Engine:
                 (workspace_id, revision_id, normalized_name),
             )
             connection.execute(
-                "INSERT INTO revisions VALUES (?,?,?,?)",
-                (revision_id, workspace_id, None, json.dumps(document)),
+                "INSERT INTO revisions (id, workspace_id, parent_id, document, sequence) "
+                "VALUES (?,?,?,?,?)",
+                (revision_id, workspace_id, None, json.dumps(document), 1),
             )
             connection.execute(
                 "INSERT INTO executions VALUES (?,?,?,?)",
@@ -270,6 +271,51 @@ class Engine:
                 "revision_id": revision_id,
                 "parent_id": row["parent_id"],
                 "document": json.loads(row["document"]),
+            }
+
+    @staticmethod
+    def _next_revision_sequence(connection: sqlite3.Connection, workspace_id: str) -> int:
+        row = connection.execute(
+            "SELECT coalesce(max(sequence), 0) + 1 AS sequence FROM revisions WHERE workspace_id=?",
+            (workspace_id,),
+        ).fetchone()
+        return int(row["sequence"])
+
+    def revision_history(self, workspace_id: str) -> dict[str, Any]:
+        """List immutable revision identities and pointer heads for a workspace."""
+        with self._connect() as connection:
+            workspace = connection.execute(
+                "SELECT main_revision FROM workspaces WHERE id=?", (workspace_id,)
+            ).fetchone()
+            if workspace is None:
+                raise EngineError("not_found", "Workspace does not exist")
+            pointers = {"main": str(workspace["main_revision"])}
+            pointers.update(
+                {
+                    str(row["name"]): str(row["revision_id"])
+                    for row in connection.execute(
+                        "SELECT name, revision_id FROM revision_pointers "
+                        "WHERE workspace_id=? ORDER BY name",
+                        (workspace_id,),
+                    )
+                }
+            )
+            revisions = connection.execute(
+                "SELECT sequence, id, parent_id FROM revisions "
+                "WHERE workspace_id=? ORDER BY sequence",
+                (workspace_id,),
+            ).fetchall()
+            return {
+                "workspace_id": workspace_id,
+                "pointers": pointers,
+                "revisions": [
+                    {
+                        "revision_id": str(row["id"]),
+                        "parent_id": row["parent_id"],
+                        "sequence": int(row["sequence"]),
+                    }
+                    for row in revisions
+                ],
             }
 
     def execute(self, request: ExecuteRequest) -> dict[str, Any]:
@@ -3789,12 +3835,14 @@ class Engine:
                 seed_document["parameters"].update(resolved)
                 with staged._connect() as connection:
                     connection.execute(
-                        "INSERT INTO revisions VALUES (?,?,?,?)",
+                        "INSERT INTO revisions "
+                        "(id, workspace_id, parent_id, document, sequence) VALUES (?,?,?,?,?)",
                         (
                             seed_id,
                             request.workspace_id,
                             request.source_revision,
                             json.dumps(seed_document),
+                            staged._next_revision_sequence(connection, request.workspace_id),
                         ),
                     )
                     staged._move_pointer(
@@ -3975,12 +4023,14 @@ class Engine:
                 request.expected_revision,
             )
             connection.execute(
-                "INSERT INTO revisions VALUES (?,?,?,?)",
+                "INSERT INTO revisions "
+                "(id, workspace_id, parent_id, document, sequence) VALUES (?,?,?,?,?)",
                 (
                     revision_id,
                     request.workspace_id,
                     request.source_revision,
                     json.dumps(new_document),
+                    self._next_revision_sequence(connection, request.workspace_id),
                 ),
             )
             for published_id, media_type, relative_path, size_bytes in published:

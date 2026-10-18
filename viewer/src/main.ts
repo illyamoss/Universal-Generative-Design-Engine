@@ -1,7 +1,16 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { disposeObject, loadPreviews, revisionPreviews, workspaceRevision } from "./scene";
+import {
+  disposeObject,
+  loadPreviews,
+  previewPartForIntersection,
+  revisionHistory as parseRevisionHistory,
+  revisionPreviews,
+  workspaceRevision,
+  XRayMode,
+  type RevisionHistory,
+} from "./scene";
 import { applyDefaultFinish, Studio, type Theme } from "./studio";
 import "./style.css";
 
@@ -20,11 +29,32 @@ app.innerHTML = `<canvas id="canvas" aria-label="Interactive design preview"></c
       <form id="rename-form" class="rename-form"><input id="rename-input" maxlength="80" aria-label="Workspace name" placeholder="Workspace name"><button type="submit">Save name</button></form>
     </div>
   </div><div id="status" role="status">Open a workspace URL to preview its design.</div></div>
-  <button id="theme" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"></button></header>
-  <footer><div id="render-state" aria-live="off">Studio preview</div><div id="hint">Drag to orbit <span>·</span> Scroll to zoom <span>·</span> Right-drag to pan</div></footer>`;
+  <div class="header-actions"><button id="history-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="history-panel">History</button>
+  <button id="theme" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"></button></div></header>
+  <aside id="history-panel" class="history-panel" aria-label="Version history" hidden>
+    <div class="history-header"><div><span class="workspace-label">WORKSPACE</span><h2>Version history</h2></div>
+      <button id="history-close" class="icon-button" type="button" aria-label="Close version history">×</button></div>
+    <div id="history-summary" class="history-summary">Loading revision history…</div>
+    <ol id="history-tree" class="history-tree" role="tree"></ol>
+    <div class="history-actions"><button id="follow-main" type="button">View main</button>
+      <button id="make-current" type="button" hidden>Make current</button></div>
+    <div id="history-message" class="history-message" role="status"></div>
+  </aside>
+  <div id="hover-label" role="tooltip" hidden></div>
+  <footer><div id="render-state" aria-live="off">Studio preview</div><div id="hint">Hover to identify <span>·</span> X X-ray <span>·</span> F frame <span>·</span> Drag / MMB orbit <span>·</span> Shift+MMB pan <span>·</span> Scroll zoom</div></footer>`;
 const status = document.querySelector<HTMLElement>("#status")!;
 const canvas = document.querySelector<HTMLCanvasElement>("#canvas")!;
 const themeButton = document.querySelector<HTMLButtonElement>("#theme")!;
+const historyTrigger = document.querySelector<HTMLButtonElement>("#history-trigger")!;
+const historyPanel = document.querySelector<HTMLElement>("#history-panel")!;
+const historyClose = document.querySelector<HTMLButtonElement>("#history-close")!;
+const historySummary = document.querySelector<HTMLElement>("#history-summary")!;
+const historyTree = document.querySelector<HTMLOListElement>("#history-tree")!;
+const historyMessage = document.querySelector<HTMLElement>("#history-message")!;
+const followMainButton = document.querySelector<HTMLButtonElement>("#follow-main")!;
+const makeCurrentButton = document.querySelector<HTMLButtonElement>("#make-current")!;
+const hoverLabel = document.querySelector<HTMLElement>("#hover-label")!;
+const renderState = document.querySelector<HTMLElement>("#render-state")!;
 const workspaceTrigger = document.querySelector<HTMLButtonElement>("#workspace-trigger")!;
 const workspaceMenu = document.querySelector<HTMLDivElement>("#workspace-menu")!;
 const workspaceName = document.querySelector<HTMLElement>("#workspace-name")!;
@@ -91,24 +121,100 @@ controls.mouseButtons.MIDDLE = THREE.MOUSE.ROTATE;
 // OrbitControls maps Shift+rotate to pan, matching Blender's middle-mouse gesture.
 canvas.tabIndex = 0;
 const hint = document.querySelector<HTMLElement>("#hint")!;
-hint.textContent = "Drag / MMB orbit · Shift+MMB pan · Scroll zoom · F frame";
+hint.setAttribute("aria-label", "Hover to identify · X toggles X-ray · F frames the model");
 let frameDesign: (() => void) | undefined;
-canvas.addEventListener("keydown", (event) => {
-  if (event.code === "KeyF") {
-    event.preventDefault();
-    frameDesign?.();
+let xrayEnabled = false;
+let cameraGesturing = false;
+let hoveredPart: THREE.Object3D | null = null;
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const xrayMode = new XRayMode();
+canvas.dataset.xray = "false";
+let model: THREE.Object3D | null = null;
+let activeWorkspaceId = "";
+let activeRevision = "";
+let mainRevision = "";
+let followingMain = true;
+let historyData: RevisionHistory | null = null;
+let historyGeneration = 0;
+let pointerGeneration = 0;
+function setHoveredPart(part: THREE.Object3D | null, event?: PointerEvent): void {
+  if (part === hoveredPart) {
+    if (part && event) {
+      hoverLabel.style.left = `${event.clientX + 14}px`;
+      hoverLabel.style.top = `${event.clientY + 14}px`;
+    }
+    return;
   }
+  hoveredPart = part;
+  studio.highlight(part);
+  if (!part || !model) {
+    hoverLabel.hidden = true;
+    canvas.removeAttribute("data-hovered-object");
+    return;
+  }
+  const objectId = part.name;
+  const label = part.userData.previewLabel;
+  hoverLabel.textContent = typeof label === "string" && label !== objectId ? label : objectId;
+  hoverLabel.hidden = false;
+  canvas.dataset.hoveredObject = objectId;
+  if (event) {
+    hoverLabel.style.left = `${event.clientX + 14}px`;
+    hoverLabel.style.top = `${event.clientY + 14}px`;
+  }
+}
+function updateHover(event: PointerEvent): void {
+  if (!model || cameraGesturing || historyPanel.contains(event.target as Node)) return;
+  const bounds = canvas.getBoundingClientRect();
+  pointer.set(
+    ((event.clientX - bounds.left) / bounds.width) * 2 - 1,
+    -((event.clientY - bounds.top) / bounds.height) * 2 + 1,
+  );
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(model, true)[0];
+  setHoveredPart(hit ? previewPartForIntersection(hit, model) : null, event);
+}
+canvas.addEventListener("pointermove", updateHover);
+canvas.addEventListener("pointerleave", () => setHoveredPart(null));
+controls.addEventListener("start", () => {
+  cameraGesturing = true;
+  setHoveredPart(null);
+});
+controls.addEventListener("end", () => {
+  cameraGesturing = false;
 });
 canvas.addEventListener("pointerdown", () => canvas.focus());
 controls.addEventListener("change", () => studio.cameraChanged());
+function isTextEntry(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
+  );
+}
+function handleViewerShortcut(event: KeyboardEvent): void {
+  if (isTextEntry(event.target) || event.altKey || event.ctrlKey || event.metaKey || event.repeat)
+    return;
+  if (event.code === "KeyF") {
+    event.preventDefault();
+    frameDesign?.();
+  } else if (event.code === "KeyX") {
+    event.preventDefault();
+    xrayEnabled = !xrayEnabled;
+    xrayMode.setEnabled(xrayEnabled);
+    canvas.dataset.xray = String(xrayEnabled);
+    canvas.setAttribute(
+      "aria-label",
+      `Interactive design preview. X-ray ${xrayEnabled ? "on" : "off"}. Press X to toggle.`,
+    );
+    renderState.textContent = xrayEnabled ? "X-ray · on" : "Studio preview";
+  }
+}
+window.addEventListener("keydown", handleViewerShortcut);
 const loader = new GLTFLoader();
-let model: THREE.Object3D | null = null;
 let generation = 0;
 let pending: AbortController | undefined;
 let displayed = "";
 let frame = 0;
-let activeWorkspaceId = "";
-let activeRevision = "";
 let polling = false;
 interface WorkspaceSummary {
   workspace_id: string;
@@ -160,6 +266,170 @@ async function refreshWorkspaceList(): Promise<void> {
   }
 }
 
+function shortRevision(revisionId: string): string {
+  return revisionId.slice(-8);
+}
+
+function renderRevisionHistory(): void {
+  const history = historyData;
+  if (!history) return;
+  const pointerNames = new Map<string, string[]>();
+  for (const [name, revisionId] of Object.entries(history.pointers)) {
+    const names = pointerNames.get(revisionId) ?? [];
+    names.push(name);
+    pointerNames.set(revisionId, names);
+  }
+  const depthByRevision = new Map<string, number>();
+  for (const revision of history.revisions) {
+    const parentDepth = revision.parent_id ? depthByRevision.get(revision.parent_id) : undefined;
+    depthByRevision.set(revision.revision_id, parentDepth === undefined ? 0 : parentDepth + 1);
+  }
+
+  historyTree.replaceChildren();
+  for (const revision of history.revisions) {
+    const item = document.createElement("li");
+    item.setAttribute("role", "none");
+    item.style.marginLeft = `${Math.min(depthByRevision.get(revision.revision_id) ?? 0, 8) * 14}px`;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "revision-node";
+    button.setAttribute("role", "treeitem");
+    button.dataset.revisionId = revision.revision_id;
+    button.setAttribute("aria-level", String((depthByRevision.get(revision.revision_id) ?? 0) + 1));
+    button.setAttribute("aria-selected", String(revision.revision_id === activeRevision));
+    if (revision.revision_id === activeRevision) button.setAttribute("aria-current", "page");
+    button.title = revision.revision_id;
+
+    const marker = document.createElement("span");
+    marker.className = "revision-marker";
+    marker.setAttribute("aria-hidden", "true");
+    const title = document.createElement("span");
+    title.className = "revision-title";
+    title.textContent = `Revision ${revision.sequence}`;
+    const id = document.createElement("span");
+    id.className = "revision-id";
+    id.textContent = shortRevision(revision.revision_id);
+    const heads = document.createElement("span");
+    heads.className = "revision-heads";
+    for (const name of pointerNames.get(revision.revision_id) ?? []) {
+      const badge = document.createElement("span");
+      badge.className = name === "main" ? "pointer-badge main-pointer" : "pointer-badge";
+      badge.textContent = name;
+      heads.append(badge);
+    }
+    const text = document.createElement("span");
+    text.className = "revision-text";
+    text.append(title, id);
+    button.append(marker, text, heads);
+    button.addEventListener("click", () => {
+      followingMain = revision.revision_id === mainRevision;
+      historyMessage.textContent = followingMain
+        ? "Following the main revision."
+        : `Previewing revision ${shortRevision(revision.revision_id)}.`;
+      if (revision.revision_id === activeRevision) {
+        renderRevisionHistory();
+        return;
+      }
+      void openWorkspace(activeWorkspaceId, revision.revision_id);
+    });
+    item.append(button);
+    historyTree.append(item);
+  }
+
+  historySummary.textContent = `${history.revisions.length} revisions · main ${shortRevision(history.pointers.main!)}`;
+  followMainButton.disabled = followingMain && activeRevision === mainRevision;
+  makeCurrentButton.hidden = !activeRevision || activeRevision === mainRevision;
+  makeCurrentButton.disabled = !activeRevision || activeRevision === mainRevision;
+}
+
+async function refreshRevisionHistory(): Promise<void> {
+  const workspaceId = activeWorkspaceId;
+  if (!workspaceId) return;
+  const requestGeneration = ++historyGeneration;
+  historySummary.textContent = "Loading revision history…";
+  historyMessage.textContent = "";
+  try {
+    const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/revisions`);
+    if (!response.ok) throw new Error("Revision history could not be loaded");
+    const history = parseRevisionHistory(await response.json(), workspaceId);
+    if (requestGeneration !== historyGeneration || workspaceId !== activeWorkspaceId) return;
+    historyData = history;
+    mainRevision = history.pointers.main!;
+    renderRevisionHistory();
+  } catch (error) {
+    if (requestGeneration !== historyGeneration) return;
+    historySummary.textContent = "Revision history is unavailable.";
+    historyMessage.textContent = error instanceof Error ? error.message : "Could not load history.";
+  }
+}
+
+function setHistoryOpen(open: boolean): void {
+  historyPanel.hidden = !open;
+  historyTrigger.setAttribute("aria-expanded", String(open));
+  if (open) void refreshRevisionHistory();
+}
+
+async function makeDisplayedRevisionCurrent(): Promise<void> {
+  const workspaceId = activeWorkspaceId;
+  const revisionId = activeRevision;
+  if (!workspaceId || !revisionId || revisionId === mainRevision) return;
+  makeCurrentButton.disabled = true;
+  historyMessage.textContent = "Updating the main revision…";
+  try {
+    const workspaceResponse = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`);
+    if (!workspaceResponse.ok) throw new Error("Workspace could not be refreshed");
+    const currentMain = workspaceRevision(await workspaceResponse.json(), workspaceId);
+    const response = await fetch("/api/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workspace_id: workspaceId,
+        source_revision: currentMain,
+        target_pointer: "main",
+        expected_revision: currentMain,
+        idempotency_key: `viewer-promote-${crypto.randomUUID()}`,
+        operations: [
+          {
+            id: "promote",
+            name: "revision.promote",
+            version: 1,
+            arguments: { revision_id: revisionId },
+          },
+        ],
+      }),
+    });
+    if (!response.ok) {
+      const detail: unknown = await response.json().catch(() => null);
+      const message =
+        typeof detail === "object" && detail !== null && "detail" in detail
+          ? detail.detail
+          : undefined;
+      throw new Error(
+        typeof message === "string" ? message : "Main revision changed; refresh and retry.",
+      );
+    }
+    pointerGeneration += 1;
+    followingMain = true;
+    mainRevision = revisionId;
+    historyMessage.textContent = "Main revision updated.";
+    await openWorkspace(workspaceId, revisionId);
+    await refreshRevisionHistory();
+  } catch (error) {
+    historyMessage.textContent = error instanceof Error ? error.message : "Revision update failed.";
+    makeCurrentButton.disabled = false;
+  }
+}
+
+historyTrigger.addEventListener("click", () => setHistoryOpen(historyPanel.hidden));
+historyClose.addEventListener("click", () => setHistoryOpen(false));
+followMainButton.addEventListener("click", () => {
+  if (!activeWorkspaceId || !mainRevision) return;
+  followingMain = true;
+  historyMessage.textContent = "Following the main revision.";
+  void openWorkspace(activeWorkspaceId, mainRevision);
+});
+makeCurrentButton.addEventListener("click", () => void makeDisplayedRevisionCurrent());
+
 workspaceTrigger.addEventListener("click", () => toggleWorkspaceMenu());
 document.addEventListener("pointerdown", (event) => {
   if (
@@ -167,6 +437,12 @@ document.addEventListener("pointerdown", (event) => {
     !workspaceTrigger.contains(event.target as Node)
   )
     toggleWorkspaceMenu(false);
+  if (
+    !historyPanel.contains(event.target as Node) &&
+    !historyTrigger.contains(event.target as Node) &&
+    !historyPanel.hidden
+  )
+    setHistoryOpen(false);
 });
 renameForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -226,6 +502,7 @@ function resize() {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   renderer.setSize(width, height, false);
+  studio.resize(width, height);
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
   studio.cameraChanged();
@@ -264,7 +541,7 @@ function animate() {
 }
 animate();
 
-async function openWorkspace(workspaceId: string) {
+async function openWorkspace(workspaceId: string, requestedRevision?: string) {
   const preserveCamera = model !== null && activeWorkspaceId === workspaceId;
   activeWorkspaceId = workspaceId;
   const current = ++generation;
@@ -279,8 +556,9 @@ async function openWorkspace(workspaceId: string) {
     });
     if (!workspaceResponse.ok) throw new Error("Workspace was not found");
     const workspace: unknown = await workspaceResponse.json();
-    const revisionId = workspaceRevision(workspace, workspaceId);
-    activeRevision = revisionId;
+    const currentMain = workspaceRevision(workspace, workspaceId);
+    mainRevision = currentMain;
+    const revisionId = requestedRevision ?? currentMain;
     if (
       typeof workspace === "object" &&
       workspace !== null &&
@@ -317,6 +595,8 @@ async function openWorkspace(workspaceId: string) {
     group.traverse((node) => {
       if (node instanceof THREE.Mesh) node.castShadow = true;
     });
+    setHoveredPart(null);
+    xrayMode.setRoot(group);
     if (model) {
       model.removeFromParent();
       disposeObject(model);
@@ -348,7 +628,10 @@ async function openWorkspace(workspaceId: string) {
     }
     activeRevision = revisionId;
     displayed = `Revision ${revisionId} · ${objects.length} ${objects.length === 1 ? "object" : "objects"}`;
+    if (revisionId !== mainRevision) displayed += " · history";
     status.textContent = displayed;
+    renderRevisionHistory();
+    if (!historyPanel.hidden) await refreshRevisionHistory();
     await refreshWorkspaceList();
   } catch (error) {
     if (current === generation)
@@ -358,6 +641,7 @@ async function openWorkspace(workspaceId: string) {
 window.addEventListener("pagehide", (event) => {
   if (event.persisted) return;
   pending?.abort();
+  xrayMode.dispose();
   cancelAnimationFrame(frame);
   if (model) disposeObject(model);
   studio.dispose();
@@ -365,6 +649,7 @@ window.addEventListener("pagehide", (event) => {
   renderer.dispose();
   window.removeEventListener("resize", resize);
   window.removeEventListener("hashchange", openLocation);
+  window.removeEventListener("keydown", handleViewerShortcut);
   window.clearInterval(revisionPoll);
   window.clearInterval(workspaceListPoll);
 });
@@ -373,11 +658,14 @@ async function pollRevision(): Promise<void> {
   if (polling || !activeWorkspaceId || !activeRevision) return;
   polling = true;
   const workspaceId = activeWorkspaceId;
+  const observedPointerGeneration = pointerGeneration;
   try {
     const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`);
     if (!response.ok) return;
     const workspace: unknown = await response.json();
     const revisionId = workspaceRevision(workspace, workspaceId);
+    if (workspaceId !== activeWorkspaceId || observedPointerGeneration !== pointerGeneration)
+      return;
     if (
       typeof workspace === "object" &&
       workspace !== null &&
@@ -386,9 +674,11 @@ async function pollRevision(): Promise<void> {
     ) {
       if (workspace.name !== workspaceName.textContent) showWorkspaceName(workspace.name);
     }
-    if (workspaceId === activeWorkspaceId && revisionId !== activeRevision) {
-      activeRevision = revisionId;
-      void openWorkspace(workspaceId);
+    if (workspaceId === activeWorkspaceId && revisionId !== mainRevision) {
+      mainRevision = revisionId;
+      if (followingMain) void openWorkspace(workspaceId, revisionId);
+      else status.textContent = `${displayed} · Main updated`;
+      if (!historyPanel.hidden) void refreshRevisionHistory();
     }
   } catch (error) {
     console.debug("Live revision check failed; it will retry automatically.", error);
@@ -406,7 +696,12 @@ const workspaceListPoll = window.setInterval(() => {
 function openLocation(): void {
   const workspaceId = decodeURIComponent(window.location.hash.slice(1)).trim();
   if (workspaceId) {
-    if (workspaceId !== activeWorkspaceId) activeRevision = "";
+    if (workspaceId !== activeWorkspaceId) {
+      activeRevision = "";
+      mainRevision = "";
+      historyData = null;
+      followingMain = true;
+    }
     void openWorkspace(workspaceId);
   } else {
     status.textContent = "Choose a workspace to preview its design.";

@@ -64,12 +64,98 @@ test("shows only a full-screen preview and status on a narrow viewport", async (
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, design.workspaceId);
   await expect(page.locator("#status")).toContainText(design.revisionId);
-  await expect(page.locator("input, select, #inspection")).toHaveCount(0);
-  await expect(page.getByRole("button")).toHaveCount(1);
+  await expect(page.locator("input:visible, select:visible, #inspection:visible")).toHaveCount(0);
+  await expect(page.getByRole("button")).toHaveCount(3);
   await expect(page.getByRole("button", { name: "Switch to dark theme" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "History" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /X-ray/i })).toHaveCount(0);
   const canvas = await page.locator("#canvas").boundingBox();
   expect(canvas?.width).toBe(390);
   expect(canvas?.height).toBe(844);
+});
+
+test("X toggles X-ray without adding an on-screen control", async ({ page, request }) => {
+  const design = await createScene(request, 1);
+  await open(page, design.workspaceId);
+  const canvas = page.locator("#canvas");
+  await expect(canvas).toHaveAttribute("data-xray", "false");
+  const opaqueScene = await canvas.screenshot();
+  await canvas.focus();
+  await page.keyboard.press("x");
+  await expect(canvas).toHaveAttribute("data-xray", "true");
+  await expect(page.locator("#render-state")).toHaveText("X-ray · on");
+  const xrayScene = await canvas.screenshot();
+  expect(Buffer.compare(opaqueScene, xrayScene)).not.toBe(0);
+  await page.keyboard.press("x");
+  await expect(canvas).toHaveAttribute("data-xray", "false");
+  await expect(page.locator("#render-state")).toHaveText("Studio preview");
+});
+
+test("hover identifies and highlights the complete engineering part", async ({ page, request }) => {
+  const design = await createScene(request, 1);
+  await open(page, design.workspaceId);
+  await expect(page.locator("#status")).toContainText(design.revisionId);
+  const canvas = page.locator("#canvas");
+  const unhighlighted = await canvas.screenshot();
+  await page.mouse.move(640, 360);
+  await expect(canvas).toHaveAttribute("data-hovered-object", design.objectIds[0]!);
+  await expect(page.getByRole("tooltip")).toHaveText("Box");
+  const highlighted = await canvas.screenshot();
+  expect(Buffer.compare(unhighlighted, highlighted)).not.toBe(0);
+});
+
+test("history previews immutable revisions and promotes with the current-head guard", async ({
+  page,
+  request,
+}) => {
+  const design = await createScene(request, 1);
+  const original = design.revisionId;
+  async function execute(
+    sourceRevision: string,
+    pointer: string,
+    id: string,
+    name: string,
+    arguments_: Record<string, unknown>,
+  ) {
+    const response = await request.post("/api/execute", {
+      data: {
+        workspace_id: design.workspaceId,
+        source_revision: sourceRevision,
+        expected_revision: sourceRevision,
+        target_pointer: pointer,
+        idempotency_key: id,
+        operations: [{ id, name, version: 1, arguments: arguments_ }],
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+    return record(await response.json());
+  }
+  await execute(original, "main", "fork-history", "revision.fork", { pointer: "experiment" });
+  await execute(original, "main", "add-main", "geometry.sphere", { radius: 4, unit: "mm" });
+  const workspace = record(
+    await (await request.get(`/api/workspaces/${design.workspaceId}`)).json(),
+  );
+  const mainHead = text(workspace.main_revision);
+  const experiment = await execute(original, "experiment", "add-experiment", "geometry.box", {
+    size: { value: [12, 8, 6], unit: "mm" },
+  });
+  const experimentRevision = text(experiment.result_revision);
+
+  await open(page, design.workspaceId);
+  await expect(page.locator("#status")).toContainText(mainHead);
+  await page.getByRole("button", { name: "History" }).click();
+  const tree = page.getByRole("tree");
+  await expect(tree.locator("[role=treeitem]")).toHaveCount(4);
+  await expect(tree.locator(`[data-revision-id="${experimentRevision}"]`)).toContainText(
+    "experiment",
+  );
+  await tree.locator(`[data-revision-id="${original}"]`).click();
+  await expect(page.locator("#status")).toHaveText(`Revision ${original} · 1 object · history`);
+  await page.getByRole("button", { name: "Make current" }).click();
+  await expect(page.locator("#status")).toHaveText(`Revision ${original} · 1 object`);
+  const current = record(await (await request.get(`/api/workspaces/${design.workspaceId}`)).json());
+  expect(current.main_revision).toBe(original);
+  expect(record(current.pointers).experiment).toBeTruthy();
 });
 
 test("persists light and dark themes and supports middle-mouse navigation", async ({
