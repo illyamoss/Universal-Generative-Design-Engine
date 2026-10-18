@@ -146,11 +146,10 @@ export class Studio {
     this.composer = new EffectComposer(renderer);
     this.composer.addPass(new RenderPass(scene, camera));
     this.outline = new OutlinePass(new THREE.Vector2(1, 1), scene, camera);
-    this.outline.edgeStrength = 3;
-    this.outline.edgeThickness = 1.5;
+    this.outline.edgeStrength = 10;
+    this.outline.edgeThickness = 4;
     this.outline.pulsePeriod = 0;
-    this.outline.visibleEdgeColor.set(0x3d7cad);
-    this.outline.hiddenEdgeColor.set(0x8bb4d3);
+    this.setSelectionOutlineTheme(this.theme);
     this.composer.addPass(this.outline);
     this.composer.addPass(new OutputPass());
     this.setTheme("light");
@@ -164,8 +163,14 @@ export class Studio {
     this.outline.selectedObjects = Array.isArray(object) ? object : object ? [object] : [];
   }
 
+  private setSelectionOutlineTheme(theme: Theme): void {
+    this.outline.visibleEdgeColor.set(theme === "light" ? 0x006bd6 : 0x61c2ff);
+    this.outline.hiddenEdgeColor.set(theme === "light" ? 0x398de0 : 0x8bb4d3);
+  }
+
   setTheme(theme: Theme): void {
     this.theme = theme;
+    this.setSelectionOutlineTheme(theme);
     this.scene.background = new THREE.Color(palettes[theme].background);
     this.scene.fog = new THREE.Fog(
       palettes[theme].background,

@@ -686,6 +686,10 @@ footer {
 .model-node[aria-selected="true"] {
   background: rgb(100 145 181 / 16%);
 }
+.model-node[aria-selected="true"] {
+  box-shadow: inset 2px 0 var(--selection-accent);
+  font-weight: 600;
+}
 .model-marker {
   font-size: 11px;
   width: 15px;
@@ -803,9 +807,11 @@ footer {
 /* A single navigation dock leaves the rendering surface unobstructed. */
 :root {
   --surface: #f8f9fa;
+  --selection-accent: #006bd6;
 }
 :root[data-theme="dark"] {
   --surface: #20252d;
+  --selection-accent: #61c2ff;
 }
 #viewport {
   position: absolute;
@@ -967,9 +973,9 @@ footer {
   overflow: auto;
   padding: 15px 16px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 2px solid color-mix(in srgb, var(--selection-accent) 75%, var(--border));
   border-radius: 12px;
-  box-shadow: 0 8px 30px var(--shadow);
+  box-shadow: 0 8px 30px var(--shadow), inset 3px 0 var(--selection-accent);
   font-size: 12px;
 }
 #selection-card[hidden] {
