@@ -269,7 +269,9 @@ function handleViewerShortcut(event: KeyboardEvent): void {
   } else if (event.code === "KeyX") {
     event.preventDefault();
     xrayEnabled = !xrayEnabled;
+    studio.highlight(null);
     xrayMode.setEnabled(xrayEnabled);
+    studio.highlight([...selectedParts, ...(hoveredPart ? [hoveredPart] : [])]);
     canvas.dataset.xray = String(xrayEnabled);
     canvas.setAttribute(
       "aria-label",
@@ -686,6 +688,7 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
       if (node instanceof THREE.Mesh) node.castShadow = true;
     });
     setHoveredPart(null);
+    studio.highlight(null);
     xrayMode.setRoot(group);
     if (model) {
       model.removeFromParent();
@@ -749,6 +752,7 @@ window.addEventListener("pagehide", (event) => {
   if (event.persisted) return;
   pending?.abort();
   viewportObserver.disconnect();
+  studio.highlight(null);
   xrayMode.dispose();
   cancelAnimationFrame(frame);
   if (model) disposeObject(model);

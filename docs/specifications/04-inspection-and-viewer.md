@@ -1,6 +1,6 @@
 # 04 — Engineering inspection and viewer contract
 
-Status: implementation contract v14. The Three.js viewer displays current or explicitly previewed historical geometry with complete-scene loading, runtime response validation and resource cleanup. Hover outlines identify whole revision-owned objects. X-ray is toggled by the `X` shortcut and has no on-screen control. A compact revision-history tree previews immutable revisions and can move the main pointer through the existing compare-and-swap promotion operation. Revision-pinned PyVista sections/snapshots and engineering inspection operations follow [25](25-engineering-inspection.md). Solved-field PyVista snapshots and colored GLB result surfaces remain available through the API. The browser uses a minimal project shell with a shared floating navigation sidebar and contextual selection card. It loads a workspace from the URL fragment and keeps a small revision/status label. Depends on [01](01-design-document.md), [02](02-operation-contracts.md) and [03](03-geometry-backends.md).
+Status: implementation contract v15. The Three.js viewer displays current or explicitly previewed historical geometry with complete-scene loading, runtime response validation and resource cleanup. Hover outlines identify whole revision-owned objects. X-ray is toggled by the `X` shortcut and has no on-screen control. A compact revision-history tree previews immutable revisions and can move the main pointer through the existing compare-and-swap promotion operation. Revision-pinned PyVista sections/snapshots and engineering inspection operations follow [25](25-engineering-inspection.md). Solved-field PyVista snapshots and colored GLB result surfaces remain available through the API. The browser uses a minimal project shell with a shared floating navigation sidebar and contextual selection card. It loads a workspace from the URL fragment and keeps a small revision/status label. Depends on [01](01-design-document.md), [02](02-operation-contracts.md) and [03](03-geometry-backends.md).
 
 The Model browser, part selection and per-object appearance follow [37](37-project-structure-and-context.md). Project is the displayed name of a workspace. A viewer opens empty designs and group-only documents before geometry exists. Model navigation remains separate from the revision-history tree.
 
@@ -38,6 +38,7 @@ Engineering result artifacts identify scalar/vector quantity, units, selected co
 - **V12:** header/footer have no filled backgrounds or separator bars. Model/History open one floating right sidebar at a time; opening/closing it preserves canvas bounds and camera state. The sidebar has internal scrolling and no width slider.
 - **V13:** the light-theme floor grid remains clearly legible against the floor and background while keeping the model visually dominant.
 - **V14:** selecting a part produces an unmistakable, theme-aware viewport outline as well as synchronized selected states in the model tree and selection card. In light theme, the outline remains visibly distinct from neutral model finishes and grid lines at normal framing distance.
+- **V15:** selected 3D surfaces receive a clearly visible theme-aware emissive/tinted highlight in addition to their outline. Deselecting, changing revisions, or toggling X-ray restores the original preview materials exactly; changing theme updates the active highlight.
 
 The current field scale uses VTK's built-in lookup table and reports its numeric range. The result artifact is derived evidence, not geometry and not a design revision.
 
@@ -66,3 +67,7 @@ Increase contrast between the light floor and its minor/major grid lines. Keep t
 ## Selection contrast (v14)
 
 Use a stronger, thicker, theme-aware selected-part outline and align the model-tree and selection-card accents with it. In light theme, use a saturated blue selection color that clearly separates selected geometry from neutral CAD finishes and the floor grid. Preserve the existing dark-theme accent and keep hover identification distinct from persistent selection.
+
+## Selection surface glow (v15)
+
+Tint selected 3D surfaces with a theme-aware emissive highlight while retaining the stronger outline. Apply the effect only to viewer materials, restore the exact source materials on deselection and before X-ray material replacement, and reapply it to the current selection after theme or X-ray changes.
