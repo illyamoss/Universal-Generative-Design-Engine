@@ -87,6 +87,15 @@ from design_engine.optimization_contracts import (
     TopologyArguments,
 )
 from design_engine.parameter_bindings import input_schema
+from design_engine.project_contracts import (
+    AppearanceArguments,
+    ConfigureObjectArguments,
+    GroupArguments,
+    InstanceArguments,
+    ObjectMetadata,
+    ObjectReferenceArguments,
+    PlaceInstanceArguments,
+)
 
 
 @dataclass(frozen=True)
@@ -151,6 +160,10 @@ class OperationDefinition:
                         status="unverified",
                         reason="Topology dependencies differ from the qualified versions",
                     )
+        if self.name in {"document.create_instance", "document.place_instance"}:
+            qualification["qualified_scope"] = (
+                "Rigid CAD/mesh placements; field conversion and detachment before joint-controlled motion are explicit prerequisites"
+            )
         if self.name == "artifact.export":
             try:
                 installed_delivery = {name: version(name) for name in ("lxml", "networkx")}
@@ -321,6 +334,7 @@ class OperationDefinition:
                 "named_parameters": MAX_DESIGN_PARAMETERS,
                 "parametric_modeling_operations": MAX_PARAMETRIC_OPERATIONS,
             },
+            "object_metadata_schema": ObjectMetadata.model_json_schema(),
             "input_schema": self.input_model.model_json_schema()
             if self.effect != "mutate"
             or self.name == "document.set_parameter"
@@ -703,3 +717,16 @@ OPERATIONS = {
     ),
     ("document.set_width", 1): OperationDefinition("document.set_width", 1, SetWidthArguments),
 }
+
+for _name, _model in (
+    ("document.create_group", GroupArguments),
+    ("document.configure_object", ConfigureObjectArguments),
+    ("document.create_instance", InstanceArguments),
+    ("document.place_instance", PlaceInstanceArguments),
+    ("document.detach_instance", ObjectReferenceArguments),
+    ("document.delete_object", ObjectReferenceArguments),
+    ("appearance.set", AppearanceArguments),
+):
+    OPERATIONS[(_name, 1)] = OperationDefinition(
+        _name, 1, _model, backend="document", representation="design_document"
+    )

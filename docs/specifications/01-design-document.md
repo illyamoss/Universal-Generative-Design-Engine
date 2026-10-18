@@ -2,6 +2,8 @@
 
 Status: implementation contract v1; immutable main revisions, multiple objects, scoped scalar parameters, and ordered applied-operation records are implemented. Named unit-aware parameters, restricted arithmetic expressions and atomic full modeling-suffix rebuilds are implemented in the bounded subset specified in [16](16-parametric-rebuilds.md). Named alternatives, stored measurement comparison and promotion/restoration are implemented in [17](17-design-alternatives.md). Atomic geometry/parameter batches are specified in [18](18-atomic-operation-batches.md). Stable topology selections and richer scene/evidence resources remain unimplemented. Multiple-object behavior is specified in [13](13-multiple-objects-and-placement.md). Refines master specification sections 3 and 5. [Operation contract](02-operation-contracts.md) defines execution. Keep native formats native; this document defines their shared metadata, not a replacement scene or CAD format.
 
+Structured containment, named instances, appearance and explicit viewer context extend this document in [37](37-project-structure-and-context.md).
+
 ## Stored model
 
 A **workspace** owns immutable revision snapshots, a small map of named revision pointers (initially `main`), artifacts, jobs and evidence. The default active pointer is `main`. Switching a viewer's selection does not change a pointer.

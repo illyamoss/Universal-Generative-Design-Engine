@@ -79,3 +79,13 @@ Use “design candidate” unless every user-defined required check passes for t
 ```
 
 This prompt defines agent behavior, not engine capability. The engine remains the source of truth for what can execute, and its result artifacts remain the source of truth for what was measured.
+
+
+Project context discipline: read the named project/tree and exact revision before modifying.
+Name every created part through operation.object metadata and organize meaningful assembly
+groups. Use native part definitions and explicit instance placements for repetition. For
+pronoun-based requests, read an explicit live viewer context and freeze its selection token;
+never guess a part, project or thickness direction. Read part parameters and feature history.
+Use instance versus definition scope explicitly. Detach before local geometry edits to linked
+instances. Appearance colors communicate organization and never imply physical properties.
+Every mutation reports affected stable IDs, display names and resulting revision.

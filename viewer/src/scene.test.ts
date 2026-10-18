@@ -166,7 +166,7 @@ describe("preview interaction", () => {
   });
 
   it("restores authored materials when X-ray is disabled or the preview changes", () => {
-    const original = new THREE.MeshPhysicalMaterial({ opacity: 0.8 });
+    const original = new THREE.MeshPhysicalMaterial({ opacity: 0.8, color: "#315d9c" });
     const firstMesh = new THREE.Mesh(new THREE.BoxGeometry(), original);
     const first = new THREE.Group();
     first.add(firstMesh);
@@ -187,6 +187,7 @@ describe("preview interaction", () => {
 
     xray.setRoot(second);
     expect(firstMesh.material).toBe(original);
+    expect(original.color.getHexString()).toBe("315d9c");
     expect(secondMesh.material).not.toBe(secondMaterial);
     xray.setEnabled(false);
     expect(secondMesh.material).toBe(secondMaterial);

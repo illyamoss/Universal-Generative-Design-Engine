@@ -19,7 +19,9 @@ def resolve(value: Any, parameters: dict[str, Any], unit: str = "1") -> tuple[An
         dependencies: set[str] = set()
         for key, item in value.items():
             field_unit = (
-                "1/mm"
+                "mm"
+                if key == "translation_mm"
+                else "1/mm"
                 if key == "sharpness_per_mm"
                 else "deg"
                 if key in {"orientation_deg", "angle_deg"}
@@ -29,6 +31,7 @@ def resolve(value: Any, parameters: dict[str, Any], unit: str = "1") -> tuple[An
                     "count",
                     "expected_count",
                     "axis",
+                    "quaternion_xyzw",
                     "normal",
                     "profile_x",
                     "surface_threshold",
@@ -71,7 +74,7 @@ def input_schema(schema: dict[str, Any]) -> dict[str, Any]:
             }
         result = {key: visit(item) for key, item in value.items()}
         if "properties" in result:
-            for name in ("object_id", "target_id", "tool_id"):
+            for name in ("object_id", "target_id", "tool_id", "parent_id"):
                 field = result["properties"].get(name)
                 if field is not None and field.get("type") == "string":
                     result["properties"][name] = {

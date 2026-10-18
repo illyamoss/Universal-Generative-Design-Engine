@@ -111,3 +111,5 @@ Jobs transition `queued → running → succeeded|failed|cancelled`; queued canc
 - **O7 — Images:** a real MCP client receives an image content block and source/camera metadata; the image and viewer asset refer to the requested revision.
 
 Typed schemas and executable contract fixtures are added with implementation. This document does not prescribe hundreds of unused operation schemas, a custom protocol, or a new execution framework.
+
+Project metadata, named part creation and explicit focus guards extend the operation envelope as described in [37](37-project-structure-and-context.md). Registry capabilities expose output metadata schemas alongside operation arguments.

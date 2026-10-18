@@ -5,7 +5,7 @@ import sqlite3
 
 def migrate(connection: sqlite3.Connection) -> None:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version > 4:
+    if version > 5:
         raise RuntimeError("Database storage version is newer than this application supports")
     if version == 0:
         connection.execute("BEGIN IMMEDIATE")
@@ -58,4 +58,15 @@ def migrate(connection: sqlite3.Connection) -> None:
             "ON revisions(workspace_id, sequence)"
         )
         connection.execute("PRAGMA user_version=4")
+        connection.commit()
+
+    if version <= 4:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS viewer_contexts (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, revision_id TEXT NOT NULL, object_ids TEXT NOT NULL, token TEXT NOT NULL, updated_at REAL NOT NULL)"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS viewer_selections (token TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, revision_id TEXT NOT NULL, object_ids TEXT NOT NULL, created_at REAL NOT NULL)"
+        )
+        connection.execute("PRAGMA user_version=5")
         connection.commit()

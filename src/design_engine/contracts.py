@@ -1,5 +1,6 @@
 """Narrow public contracts for the first implemented slice."""
 
+import builtins
 from itertools import pairwise
 from typing import Annotated, Literal, Self
 
@@ -252,6 +253,13 @@ class CompareRevisionsRequest(StrictModel):
 class Operation(StrictModel):
     id: str = Field(min_length=1, max_length=80)
     name: Literal[
+        "document.create_group",
+        "document.configure_object",
+        "document.create_instance",
+        "document.place_instance",
+        "document.detach_instance",
+        "document.delete_object",
+        "appearance.set",
         "revision.fork",
         "revision.promote",
         "geometry.box",
@@ -298,7 +306,10 @@ class Operation(StrictModel):
         "document.set_parameter",
     ]
     version: Literal[1]
-    arguments: dict[str, object]
+    arguments: dict[str, builtins.object]
+    object: dict[str, builtins.object] | None = Field(
+        default=None, description="Object output metadata: name, parent_id and #RRGGBB color"
+    )
 
 
 class ExecuteRequest(StrictModel):
@@ -307,6 +318,9 @@ class ExecuteRequest(StrictModel):
     target_pointer: PointerName
     expected_revision: str
     idempotency_key: str = Field(min_length=1, max_length=200)
+    selection: dict[str, str] | None = Field(
+        default=None, description="Frozen viewer token and scope: instance or definition"
+    )
     operations: list[Operation] = Field(min_length=1, max_length=MAX_BATCH_OPERATIONS)
 
 

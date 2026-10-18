@@ -297,3 +297,22 @@ Example request in ordinary language:
 > increment fields, compare three declared meshes and report each damage mode, residual
 > reaction and displacement. Preserve native integration-point states; explain convergence
 > failures and unevaluated adequacy checks without changing the material or loads silently.
+
+
+## Structured projects and selected-part editing
+
+Use `engine_list_projects` and `engine_get_project_context` to orient before editing.
+Create named groups before parts, or in an atomic batch using parent result references.
+Give every object output `object: {"name": "Front-left arm", "parent_id": "group_...", "color": "#315d9c"}`.
+Keep operation IDs/types distinct from part names. Use `document.configure_object` to rename
+or reparent, `appearance.set` for display colors and `document.create_instance` for linked
+copies with absolute rigid placements. Physical materials are specified independently.
+
+When the user says “make it thinner,” first call `engine_get_viewer_contexts`, choose the
+explicit intended viewer, then read `engine_get_project_context` with its context ID.
+Read `engine_get_part` for parameters/features. Never assume the first part or infer an
+editable thickness solely from bounds. Send `selection: {"token": "focus_...", "scope": "instance"}`
+with explicit target IDs to freeze focus. Linked geometry must be detached before local
+edits, or explicitly target its definition with `scope: "definition"` to update all linked
+copies. Re-read context after a revision conflict. Report the part name and changed dimension.
+Inspect resulting geometry independently and retain revision identity in evidence.

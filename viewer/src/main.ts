@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { ProjectBrowser, parseModelTree } from "./project";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
@@ -19,20 +20,20 @@ if (!app) throw new Error("Viewer root is missing");
 app.innerHTML = `<canvas id="canvas" aria-label="Interactive design preview"></canvas>
   <header><div class="identity"><div class="workspace-switcher">
     <button id="workspace-trigger" class="workspace-trigger" type="button" aria-haspopup="true" aria-expanded="false">
-      <span class="workspace-label">WORKSPACE</span><span id="workspace-name">Loading workspaces…</span>
+      <span class="workspace-label">PROJECT</span><span id="workspace-name">Loading projects…</span>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
     </button>
     <div id="workspace-menu" class="workspace-menu" hidden>
-      <div class="menu-heading"><span>Your workspaces</span><button id="new-workspace" type="button">New</button></div>
+      <div class="menu-heading"><span>Your projects</span><button id="new-workspace" type="button">New</button></div>
       <div id="workspace-list" class="workspace-list"></div>
-      <form id="create-form" class="rename-form create-form" hidden><input id="create-input" maxlength="80" aria-label="New workspace name" placeholder="New workspace"><button type="submit">Create</button></form>
-      <form id="rename-form" class="rename-form"><input id="rename-input" maxlength="80" aria-label="Workspace name" placeholder="Workspace name"><button type="submit">Save name</button></form>
+      <form id="create-form" class="rename-form create-form" hidden><input id="create-input" maxlength="80" aria-label="New project name" placeholder="New project"><button type="submit">Create</button></form>
+      <form id="rename-form" class="rename-form"><input id="rename-input" maxlength="80" aria-label="Project name" placeholder="Project name"><button type="submit">Save name</button></form>
     </div>
   </div><div id="status" role="status">Open a workspace URL to preview its design.</div></div>
   <div class="header-actions"><button id="history-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="history-panel">History</button>
   <button id="theme" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"></button></div></header>
   <aside id="history-panel" class="history-panel" aria-label="Version history" hidden>
-    <div class="history-header"><div><span class="workspace-label">WORKSPACE</span><h2>Version history</h2></div>
+    <div class="history-header"><div><span class="workspace-label">PROJECT</span><h2>Version history</h2></div>
       <button id="history-close" class="icon-button" type="button" aria-label="Close version history">×</button></div>
     <div id="history-summary" class="history-summary">Loading revision history…</div>
     <ol id="history-tree" class="history-tree" role="tree"></ol>
@@ -136,6 +137,48 @@ let activeRevision = "";
 let mainRevision = "";
 let followingMain = true;
 let historyData: RevisionHistory | null = null;
+const selectedParts = new Set<THREE.Object3D>();
+const browser = new ProjectBrowser(
+  (ids) => {
+    selectedParts.clear();
+    for (const part of model?.children ?? []) if (ids.has(part.name)) selectedParts.add(part);
+    studio.highlight([...selectedParts]);
+    canvas.dataset.selectedObjects = [...ids].join(",");
+  },
+  (hidden, isolated, ids) => {
+    for (const part of model?.children ?? [])
+      part.visible = !hidden.has(part.name) && (!isolated || ids.has(part.name));
+    setHoveredPart(null);
+  },
+);
+let clickStart: { x: number; y: number; button: number } | null = null;
+canvas.addEventListener("pointerdown", (event) => {
+  clickStart = { x: event.clientX, y: event.clientY, button: event.button };
+});
+canvas.addEventListener("pointerup", (event) => {
+  if (
+    !clickStart ||
+    clickStart.button !== 0 ||
+    Math.hypot(event.clientX - clickStart.x, event.clientY - clickStart.y) > 4
+  ) {
+    clickStart = null;
+    return;
+  }
+  clickStart = null;
+  if (!model) return;
+  const bounds = canvas.getBoundingClientRect();
+  pointer.set(
+    ((event.clientX - bounds.left) / bounds.width) * 2 - 1,
+    -((event.clientY - bounds.top) / bounds.height) * 2 + 1,
+  );
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(model, true).find((entry) => {
+    const part = previewPartForIntersection(entry, model!);
+    return part?.visible;
+  });
+  const part = hit ? previewPartForIntersection(hit, model) : null;
+  browser.select(part?.name ?? null, event.shiftKey);
+});
 let historyGeneration = 0;
 let pointerGeneration = 0;
 function setHoveredPart(part: THREE.Object3D | null, event?: PointerEvent): void {
@@ -147,7 +190,7 @@ function setHoveredPart(part: THREE.Object3D | null, event?: PointerEvent): void
     return;
   }
   hoveredPart = part;
-  studio.highlight(part);
+  studio.highlight([...selectedParts, ...(part ? [part] : [])]);
   if (!part || !model) {
     hoverLabel.hidden = true;
     canvas.removeAttribute("data-hovered-object");
@@ -194,6 +237,10 @@ function isTextEntry(target: EventTarget | null): boolean {
 function handleViewerShortcut(event: KeyboardEvent): void {
   if (isTextEntry(event.target) || event.altKey || event.ctrlKey || event.metaKey || event.repeat)
     return;
+  if (event.code === "Escape") {
+    browser.select(null);
+    setHoveredPart(null);
+  }
   if (event.code === "KeyF") {
     event.preventDefault();
     frameDesign?.();
@@ -453,7 +500,7 @@ renameForm.addEventListener("submit", async (event) => {
     body: JSON.stringify({ name: renameInput.value.trim() }),
   });
   if (!response.ok) {
-    status.textContent = "Workspace name could not be saved.";
+    status.textContent = "Project name could not be saved.";
     return;
   }
   const updated: unknown = await response.json();
@@ -574,24 +621,42 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
     if (!revisionResponse.ok) throw new Error("Revision could not be loaded");
     const revision: unknown = await revisionResponse.json();
     const objects = revisionPreviews(revision, workspaceId, revisionId);
-    const group = await loadPreviews(objects, async (artifactId) => {
-      const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/artifacts/${encodeURIComponent(artifactId)}`;
-      const response = await fetch(path, { signal });
-      if (!response.ok) throw new Error("An object preview could not be loaded");
-      const gltf = await loader.parseAsync(await response.arrayBuffer(), "");
-      const metadata: unknown = gltf.parser.json;
-      if (!hasAuthoredMaterials(metadata)) applyDefaultFinish(gltf.scene);
-      return gltf.scene;
-    });
+    const treeResponse = await fetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/revisions/${encodeURIComponent(revisionId)}/tree?limit=128`,
+      { signal },
+    );
+    if (!treeResponse.ok) throw new Error("Model tree could not be loaded");
+    const tree = parseModelTree(await treeResponse.json(), workspaceId, revisionId);
+    const partIds = new Set(tree.filter((node) => node.kind !== "assembly").map((node) => node.id));
+    if (partIds.size !== objects.length || objects.some((object) => !partIds.has(object.id)))
+      throw new Error("Model tree and preview objects disagree");
+    const group =
+      objects.length === 0
+        ? new THREE.Group()
+        : await loadPreviews(objects, async (artifactId) => {
+            const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/artifacts/${encodeURIComponent(artifactId)}`;
+            const response = await fetch(path, { signal });
+            if (!response.ok) throw new Error("An object preview could not be loaded");
+            const gltf = await loader.parseAsync(await response.arrayBuffer(), "");
+            const metadata: unknown = gltf.parser.json;
+            if (!hasAuthoredMaterials(metadata)) applyDefaultFinish(gltf.scene);
+            return gltf.scene;
+          });
     if (current !== generation) {
       disposeObject(group);
       return;
     }
+    for (const node of tree) {
+      const part = group.children.find((child) => child.name === node.id);
+      if (part && node.appearance) applyDefaultFinish(part, node.appearance.color);
+    }
     const bounds = new THREE.Box3().setFromObject(group);
-    if (bounds.isEmpty()) {
+    if (bounds.isEmpty() && objects.length > 0) {
       disposeObject(group);
       throw new Error("Object previews contain no visible geometry");
     }
+    if (bounds.isEmpty())
+      bounds.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.02, 0.02, 0.02));
     group.traverse((node) => {
       if (node instanceof THREE.Mesh) node.castShadow = true;
     });
@@ -607,12 +672,21 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
     const radius = Math.max(bounds.getSize(new THREE.Vector3()).length(), 0.01);
     studio.stage(bounds, radius);
     frameDesign = () => {
-      controls.target.copy(center);
+      const selectionBounds = new THREE.Box3();
+      for (const selected of selectedParts) selectionBounds.expandByObject(selected);
+      const focusCenter = selectionBounds.isEmpty()
+        ? center
+        : selectionBounds.getCenter(new THREE.Vector3());
+      const focusRadius = selectionBounds.isEmpty()
+        ? radius
+        : Math.max(selectionBounds.getSize(new THREE.Vector3()).length(), 0.01);
+      controls.target.copy(focusCenter);
       const verticalHalfAngle = THREE.MathUtils.degToRad(camera.fov / 2);
       const horizontalHalfAngle = Math.atan(Math.tan(verticalHalfAngle) * camera.aspect);
-      const distance = (radius * 0.65) / Math.sin(Math.min(verticalHalfAngle, horizontalHalfAngle));
+      const distance =
+        (focusRadius * 0.65) / Math.sin(Math.min(verticalHalfAngle, horizontalHalfAngle));
       camera.position.copy(
-        center.clone().add(new THREE.Vector3(1, -1, 0.8).normalize().multiplyScalar(distance)),
+        focusCenter.clone().add(new THREE.Vector3(1, -1, 0.8).normalize().multiplyScalar(distance)),
       );
       camera.near = radius / 1000;
       camera.far = radius * 1000;
@@ -627,6 +701,7 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
       frameDesign();
     }
     activeRevision = revisionId;
+    browser.load(workspaceId, revisionId, tree, followingMain);
     displayed = `Revision ${revisionId} · ${objects.length} ${objects.length === 1 ? "object" : "objects"}`;
     if (revisionId !== mainRevision) displayed += " · history";
     status.textContent = displayed;

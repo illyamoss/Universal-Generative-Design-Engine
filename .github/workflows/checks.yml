@@ -61,7 +61,7 @@ jobs:
           UGDE_REQUIRE_OCC: '1'
           UGDE_CHRONO_PYTHON: .data/native-workers/chrono/bin/python
           UGDE_REQUIRE_CHRONO: '1'
-        run: .venv/bin/pytest -q tests/test_opencascade.py tests/test_cad_extrude.py tests/test_composition.py tests/test_cad_boolean.py tests/test_cad_rotation.py tests/test_parameters.py tests/test_alternatives.py tests/test_batches.py tests/test_cad_revolve.py tests/test_cad_loft.py tests/test_advanced_cad.py tests/test_cad_import.py tests/test_prescribed_assemblies.py tests/test_advanced_assemblies.py tests/test_delivery.py
+        run: .venv/bin/pytest -q tests/test_project_structure.py tests/test_opencascade.py tests/test_cad_extrude.py tests/test_composition.py tests/test_cad_boolean.py tests/test_cad_rotation.py tests/test_parameters.py tests/test_alternatives.py tests/test_batches.py tests/test_cad_revolve.py tests/test_cad_loft.py tests/test_advanced_cad.py tests/test_cad_import.py tests/test_prescribed_assemblies.py tests/test_advanced_assemblies.py tests/test_delivery.py
 
       - name: Native CAD inspection and triangle sections
         env:

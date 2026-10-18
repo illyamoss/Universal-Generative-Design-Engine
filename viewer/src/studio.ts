@@ -14,10 +14,10 @@ const palettes = {
 };
 
 /** Give unstyled engine previews a neutral finish; authored GLB materials remain untouched. */
-export function applyDefaultFinish(root: THREE.Object3D): void {
+export function applyDefaultFinish(root: THREE.Object3D, color = "#718397"): void {
   const replaced = new Set<THREE.Material>();
   const finish = new THREE.MeshPhysicalMaterial({
-    color: 0x718397,
+    color,
     metalness: 0.18,
     roughness: 0.34,
     clearcoat: 0.16,
@@ -36,7 +36,13 @@ export function applyDefaultFinish(root: THREE.Object3D): void {
     }
   });
   if (flatFinish && !root.getObjectsByProperty("material", finish).length) finish.dispose();
-  for (const material of replaced) material.dispose();
+  const textures = new Set<THREE.Texture>();
+  for (const material of replaced) {
+    for (const value of Object.values(material))
+      if (value instanceof THREE.Texture) textures.add(value);
+    material.dispose();
+  }
+  for (const texture of textures) texture.dispose();
 }
 
 function gridTexture(theme: Theme): THREE.CanvasTexture {
@@ -154,8 +160,8 @@ export class Studio {
     this.composer.setSize(width, height);
   }
 
-  highlight(object: THREE.Object3D | null): void {
-    this.outline.selectedObjects = object ? [object] : [];
+  highlight(object: THREE.Object3D | THREE.Object3D[] | null): void {
+    this.outline.selectedObjects = Array.isArray(object) ? object : object ? [object] : [];
   }
 
   setTheme(theme: Theme): void {

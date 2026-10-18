@@ -65,7 +65,7 @@ test("shows only a full-screen preview and status on a narrow viewport", async (
   await open(page, design.workspaceId);
   await expect(page.locator("#status")).toContainText(design.revisionId);
   await expect(page.locator("input:visible, select:visible, #inspection:visible")).toHaveCount(0);
-  await expect(page.getByRole("button")).toHaveCount(3);
+  await expect(page.getByRole("button")).toHaveCount(4);
   await expect(page.getByRole("button", { name: "Switch to dark theme" })).toBeVisible();
   await expect(page.getByRole("button", { name: "History" })).toBeVisible();
   await expect(page.getByRole("button", { name: /X-ray/i })).toHaveCount(0);

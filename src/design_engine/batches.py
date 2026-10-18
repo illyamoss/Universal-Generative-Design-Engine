@@ -5,9 +5,10 @@ from typing import Any
 from design_engine.adapters.parameter_expressions import evaluate
 from design_engine.contracts import Operation, SetParameterArguments
 from design_engine.parameter_bindings import resolve
+from design_engine.project_contracts import ObjectMetadata
 from design_engine.registry import OPERATIONS
 
-OBJECT_REFERENCE_FIELDS = {"object_id", "target_id", "tool_id"}
+OBJECT_REFERENCE_FIELDS = {"object_id", "target_id", "tool_id", "parent_id"}
 
 
 class BatchInputError(ValueError):
@@ -59,6 +60,8 @@ def preflight(operations: list[Operation], document: dict[str, Any]) -> None:
             if definition.effect != "mutate":
                 raise ValueError("Only mutation operations compose in a batch")
             arguments = resolve_results(operation.arguments, outputs)
+            if operation.object is not None:
+                ObjectMetadata.model_validate(resolve_results(operation.object, outputs))
             if operation.name == "document.set_parameter":
                 change = SetParameterArguments.model_validate(arguments)
                 definitions[change.name] = change.definition.model_dump(exclude_none=True)

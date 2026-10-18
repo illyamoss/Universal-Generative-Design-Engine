@@ -17,10 +17,12 @@ from typing import Any, cast
 
 from pydantic import ValidationError
 
+from design_engine import project
 from design_engine.adapters import analysis as analysis_adapter
 from design_engine.adapters import assembly as assembly_adapter
 from design_engine.adapters import delivery as delivery_adapter
 from design_engine.adapters import inspection as inspection_adapter
+from design_engine.adapters import instances as instance_adapter
 from design_engine.adapters import openvdb as openvdb_adapter
 from design_engine.adapters import optimization as optimization_adapter
 from design_engine.adapters import topology as topology_adapter
@@ -98,6 +100,12 @@ from design_engine.optimization_contracts import (
     TopologyArguments,
 )
 from design_engine.parameter_bindings import resolve
+from design_engine.project_contracts import (
+    ObjectMetadata,
+    RigidPlacement,
+    SelectionGuard,
+    ViewerSelection,
+)
 from design_engine.registry import ADVANCED_CAD_MODELS, CAD_CREATIONS, OPERATIONS
 
 
@@ -317,6 +325,459 @@ class Engine:
                     for row in revisions
                 ],
             }
+
+    def project_tree(
+        self, workspace_id: str, revision_id: str, offset: int = 0, limit: int = 64
+    ) -> dict[str, Any]:
+        if offset < 0 or not 1 <= limit <= 128:
+            raise EngineError("invalid_input", "Tree requires offset >= 0 and limit 1..128")
+        document = self.revision(workspace_id, revision_id)["document"]
+        tree = project.model_tree(document)
+        return {
+            "workspace_id": workspace_id,
+            "revision_id": revision_id,
+            "total": len(tree),
+            "nodes": tree[offset : offset + limit],
+            "next_offset": offset + limit if offset + limit < len(tree) else None,
+        }
+
+    def project_part(self, workspace_id: str, revision_id: str, object_id: str) -> dict[str, Any]:
+        document = self.revision(workspace_id, revision_id)["document"]
+        obj = project.nodes(document).get(object_id)
+        if obj is None:
+            raise EngineError("not_found", "Project node does not exist")
+        definition_id = obj.get("definition_id", object_id)
+        features = [
+            item for item in document["operations"] if item.get("object_id") == definition_id
+        ]
+        parameter_names = {
+            name for item in features for name in item.get("parameter_dependencies", [])
+        }
+        parameters = {
+            name: value
+            for name, value in document["parameters"].items()
+            if name.startswith(f"{definition_id}.") or name in parameter_names
+        }
+        return {
+            "workspace_id": workspace_id,
+            "revision_id": revision_id,
+            "object": obj,
+            "features": features,
+            "parameters": parameters,
+            "editability": {
+                "named_parameters": sorted(parameter_names),
+                "direct_operations": ["document.set_width"]
+                if obj.get("primitive") == "box"
+                and obj.get("representation") == "manifold_mesh"
+                and not obj.get("definition_id")
+                else [],
+                "linked_geometry_requires_detachment": bool(obj.get("definition_id")),
+                "shared_definition": any(
+                    item.get("definition_id") == object_id for item in document["objects"]
+                ),
+                "literal_feature_arguments": "Inspect feature arguments; bind named parameters when constructing editable dimensions",
+            },
+            "parameter_definitions": {
+                name: value
+                for name, value in document.get("parameter_definitions", {}).items()
+                if name in parameter_names
+            },
+            "instances": [
+                item["id"]
+                for item in document["objects"]
+                if item.get("definition_id") == definition_id
+            ],
+            "path": next(
+                item["path"] for item in project.model_tree(document) if item["id"] == object_id
+            ),
+        }
+
+    def viewer_contexts(self, workspace_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM viewer_contexts WHERE updated_at > ? ORDER BY updated_at DESC",
+                (time.time() - 90,),
+            ).fetchall()
+        return [
+            {
+                "context_id": row["id"],
+                "workspace_id": row["workspace_id"],
+                "revision_id": row["revision_id"],
+                "object_ids": json.loads(row["object_ids"]),
+                "selection_token": row["token"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+            if workspace_id is None or row["workspace_id"] == workspace_id
+        ]
+
+    def heartbeat_viewer(self, context_id: str) -> dict[str, str]:
+        with self._connect() as connection:
+            if (
+                connection.execute(
+                    "UPDATE viewer_contexts SET updated_at=? WHERE id=?", (time.time(), context_id)
+                ).rowcount
+                != 1
+            ):
+                raise EngineError("not_found", "Viewer context does not exist")
+        return {"context_id": context_id}
+
+    def set_viewer_selection(
+        self, selection: ViewerSelection, context_id: str | None = None
+    ) -> dict[str, Any]:
+        document = self.revision(selection.workspace_id, selection.revision_id)["document"]
+        if not set(selection.object_ids) <= {item["id"] for item in document["objects"]}:
+            raise EngineError(
+                "not_found", "Selection must identify parts in the displayed revision"
+            )
+        token = self._id("focus")
+        with self._connect() as connection:
+            if (
+                context_id is not None
+                and connection.execute(
+                    "SELECT 1 FROM viewer_contexts WHERE id=?", (context_id,)
+                ).fetchone()
+                is None
+            ):
+                raise EngineError("not_found", "Viewer context does not exist")
+            context_id = context_id or self._id("view")
+            values = (
+                selection.workspace_id,
+                selection.revision_id,
+                json.dumps(selection.object_ids),
+            )
+            connection.execute(
+                "INSERT INTO viewer_selections VALUES (?,?,?,?,?)", (token, *values, time.time())
+            )
+            connection.execute(
+                "INSERT INTO viewer_contexts VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id, revision_id=excluded.revision_id, object_ids=excluded.object_ids, token=excluded.token, updated_at=excluded.updated_at",
+                (context_id, *values, token, time.time()),
+            )
+        return {"context_id": context_id, **selection.model_dump(), "selection_token": token}
+
+    def project_context(self, workspace_id: str, context_id: str | None = None) -> dict[str, Any]:
+        workspace = self.workspace(workspace_id)
+        contexts = self.viewer_contexts(workspace_id)
+        selection = None
+        if context_id is not None:
+            selection = next((item for item in contexts if item["context_id"] == context_id), None)
+            if selection is None:
+                raise EngineError(
+                    "not_found", "Viewer context is missing or expired for this project"
+                )
+        revision_id = selection["revision_id"] if selection else workspace["main_revision"]
+        tree = self.project_tree(workspace_id, revision_id)
+        document = self.revision(workspace_id, revision_id)["document"]
+        with self._connect() as connection:
+            jobs = [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT id,source_revision,state FROM analysis_jobs WHERE workspace_id=? ORDER BY created_at DESC LIMIT 20",
+                    (workspace_id,),
+                )
+            ]
+        records: list[dict[str, Any]] = []
+        with self._connect() as connection:
+            executions = connection.execute(
+                "SELECT result FROM executions WHERE workspace_id=? ORDER BY rowid DESC LIMIT 100",
+                (workspace_id,),
+            ).fetchall()
+            for row in executions:
+                result = json.loads(row["result"])
+                if "result_revision" in result or not result.get("source_revision"):
+                    continue
+                for operation_id, outputs in result.get("outputs", {}).items():
+                    for artifact_id in sorted(referenced_artifacts(outputs)):
+                        artifact = connection.execute(
+                            "SELECT revision_id,mime_type,size_bytes FROM artifacts WHERE workspace_id=? AND id=?",
+                            (workspace_id, artifact_id),
+                        ).fetchone()
+                        if artifact is not None:
+                            records.append(
+                                {
+                                    "artifact_id": artifact_id,
+                                    "source_revision": artifact["revision_id"],
+                                    "media_type": artifact["mime_type"],
+                                    "size_bytes": artifact["size_bytes"],
+                                    "label": operation_id,
+                                }
+                            )
+                if len(records) >= 20:
+                    break
+        return {
+            **workspace,
+            "revision_id": revision_id,
+            "model": tree,
+            "viewers": contexts,
+            "selection": selection,
+            "recent_studies": jobs,
+            "deliverables_and_evidence": records[:20],
+            "parts_summary": [
+                {
+                    "definition_id": item["id"],
+                    "name": item.get("label", item["id"]),
+                    "quantity": 1
+                    + sum(copy.get("definition_id") == item["id"] for copy in document["objects"]),
+                }
+                for item in document["objects"]
+                if not item.get("definition_id")
+            ],
+            "focus_details": [
+                self.project_part(workspace_id, revision_id, identity)
+                for identity in selection["object_ids"]
+            ]
+            if selection
+            else [],
+        }
+
+    def _validate_selection(self, request: ExecuteRequest, document: dict[str, Any]) -> None:
+        if request.selection is None:
+            return
+        try:
+            guard = SelectionGuard.model_validate(request.selection)
+        except ValueError as exc:
+            raise EngineError("invalid_input", str(exc)) from exc
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM viewer_selections WHERE token=?", (guard.token,)
+            ).fetchone()
+        if (
+            row is None
+            or row["workspace_id"] != request.workspace_id
+            or row["revision_id"] != request.source_revision
+        ):
+            raise EngineError(
+                "selection_conflict", "Selection token does not match source project/revision"
+            )
+        selected = set(json.loads(row["object_ids"]))
+        if not selected:
+            raise EngineError("selection_conflict", "No part is selected")
+        if guard.scope == "definition":
+            selected = {
+                project.nodes(document)[identity].get("definition_id", identity)
+                for identity in selected
+            }
+        for operation in request.operations:
+            targets = {
+                str(operation.arguments[key])
+                for key in ("object_id", "target_id", "tool_id")
+                if key in operation.arguments
+            }
+            targets.update(
+                str(item) for item in cast(list[str], operation.arguments.get("object_ids", []))
+            )
+            if operation.name == "document.set_parameter":
+                parameter = operation.arguments.get("name")
+                targets.update(
+                    item["object_id"]
+                    for item in document["operations"]
+                    if parameter in item.get("parameter_dependencies", [])
+                )
+            changes_shared_value = (
+                operation.name.startswith("geometry.")
+                or operation.name
+                in {"document.set_width", "document.set_parameter", "appearance.set"}
+                or (
+                    operation.name == "document.configure_object" and "color" in operation.arguments
+                )
+            )
+            shared_targets = {
+                item.get("definition_id")
+                for item in document["objects"]
+                if item.get("definition_id")
+            }
+            if guard.scope == "instance" and changes_shared_value and targets & shared_targets:
+                raise EngineError(
+                    "selection_conflict", "Shared part edits require explicit definition scope"
+                )
+            if not targets or not targets <= selected:
+                raise EngineError(
+                    "selection_conflict",
+                    "Explicit edit targets must match the frozen selection and scope",
+                )
+
+    def _project_operation(
+        self,
+        request: ExecuteRequest,
+        digest: str,
+        document: dict[str, Any],
+        created_object_id: str | None,
+    ) -> dict[str, Any]:
+        operation = request.operations[0]
+        try:
+            resolved, dependencies = resolve(
+                operation.arguments,
+                {
+                    name: document["parameters"][name]
+                    for name in document.get("parameter_definitions", {})
+                },
+            )
+            arguments = (
+                OPERATIONS[(operation.name, 1)]
+                .input_model.model_validate(resolved)
+                .model_dump(mode="json")
+            )
+            updated = json.loads(json.dumps(document))
+            all_nodes = project.nodes(updated)
+            identity = arguments.get("object_id")
+            obj = all_nodes.get(str(identity))
+            if identity is not None and obj is None:
+                raise ValueError("Project node does not exist")
+            if operation.name == "document.create_group":
+                identity = created_object_id or self._id("group")
+                updated.setdefault("groups", []).append(
+                    {
+                        "id": identity,
+                        "label": arguments["name"],
+                        "kind": "assembly",
+                        "parent_id": arguments["parent_id"],
+                    }
+                )
+            elif operation.name == "document.create_instance":
+                if obj is None or obj.get("definition_id") or obj.get("kind") == "assembly":
+                    raise ValueError("Instances must reference a part definition")
+                if obj["id"] in document.get("assembly", {}).get("reference_artifacts", {}):
+                    raise ValueError(
+                        "Joint-controlled parts cannot be shared definitions; import their native artifact as an independent definition first"
+                    )
+                instance = json.loads(json.dumps(obj))
+                identity = created_object_id or self._id("obj")
+                instance.update(
+                    id=identity,
+                    label=arguments["name"],
+                    parent_id=arguments["parent_id"],
+                    definition_id=arguments["object_id"],
+                    placement=arguments["placement"],
+                )
+                instance.pop("appearance", None)
+                updated["objects"].append(instance)
+            elif operation.name == "appearance.set":
+                for target in arguments["object_ids"]:
+                    if target not in all_nodes:
+                        raise ValueError("Appearance target does not exist")
+                    project.metadata(all_nodes[target], ObjectMetadata(color=arguments["color"]))
+            elif obj is not None:
+                if operation.name == "document.configure_object":
+                    project.metadata(
+                        obj,
+                        ObjectMetadata.model_validate(
+                            {
+                                key: value
+                                for key, value in operation.arguments.items()
+                                if key != "object_id"
+                            }
+                        ),
+                    )
+                elif operation.name == "document.place_instance":
+                    if not obj.get("definition_id"):
+                        raise ValueError("Placement requires an instance")
+                    obj["placement"] = arguments["placement"]
+                elif operation.name == "document.detach_instance":
+                    if not obj.get("definition_id"):
+                        raise ValueError("Only instances can detach")
+                    inherited = project.effective_appearance(obj, updated)
+                    if inherited is not None:
+                        obj["appearance"] = inherited
+                    for key in ("definition_id", "placement", "instance_fingerprint"):
+                        obj.pop(key, None)
+                elif operation.name == "document.delete_object":
+                    if any(
+                        item.get("parent_id") == identity or item.get("definition_id") == identity
+                        for item in all_nodes.values()
+                    ):
+                        raise ValueError(
+                            "Cannot delete a nonempty assembly or referenced definition"
+                        )
+                    if identity in updated.get("assembly", {}).get("reference_artifacts", {}):
+                        raise ValueError(
+                            "Part belongs to a mechanical assembly; redefine the assembly first"
+                        )
+                    updated["objects"] = [
+                        item for item in updated["objects"] if item["id"] != identity
+                    ]
+                    updated["groups"] = [
+                        item for item in updated.get("groups", []) if item["id"] != identity
+                    ]
+            updated["operations"].append(
+                {
+                    "id": operation.id,
+                    "name": operation.name,
+                    "version": 1,
+                    "arguments": operation.arguments,
+                    "parameter_dependencies": sorted(dependencies),
+                    "object_id": identity,
+                }
+            )
+            if dependencies and "rebuild_base_revision" not in updated:
+                updated["rebuild_base_revision"] = request.source_revision
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "result_revision": self._id("rev"),
+                "outputs": {
+                    operation.id: {"object_id": identity}
+                    if identity
+                    else {"object_ids": arguments["object_ids"]}
+                },
+            }
+            return self._commit(request, digest, updated, [], result)
+        except ValueError as exc:
+            raise EngineError("invalid_input", str(exc), operation.id) from exc
+
+    def _update_instances(
+        self,
+        workspace_id: str,
+        document: dict[str, Any],
+        published: list[tuple[str, str, str, int]],
+    ) -> None:
+        objects = {item["id"]: item for item in document["objects"]}
+        pending_paths = {identity: self.root / relative for identity, _, relative, _ in published}
+        for instance in document["objects"]:
+            if not instance.get("definition_id"):
+                continue
+            definition = objects[instance["definition_id"]]
+            source_id = (
+                definition.get("native_artifact_id")
+                if definition["representation"] == "opencascade_brep"
+                else definition.get("mesh_artifact_id")
+            )
+            if source_id is None:
+                raise ValueError("Placed instances need a native CAD or mesh definition")
+            fingerprint = self._fingerprint(
+                {"source": source_id, "placement": instance["placement"]}
+            )
+            if instance.get("instance_fingerprint") == fingerprint:
+                continue
+            source = pending_paths.get(source_id) or self.artifact(workspace_id, source_id)
+            with tempfile.TemporaryDirectory(prefix="ugde-instance-") as directory:
+                artifacts, measurements = instance_adapter.place(
+                    source,
+                    definition["representation"],
+                    RigidPlacement.model_validate(instance["placement"]),
+                    Path(directory),
+                )
+                for path, media_type, field in artifacts:
+                    data = path.read_bytes()
+                    identity = self._id("art")
+                    relative = f"artifacts/{hashlib.sha256(data).hexdigest()}{path.suffix}"
+                    destination = self.root / relative
+                    if not destination.exists():
+                        temporary = destination.with_name(f".{uuid.uuid4().hex}.tmp")
+                        temporary.write_bytes(data)
+                        os.replace(temporary, destination)
+                    published.append((identity, media_type, relative, len(data)))
+                    instance[field] = identity
+                instance.update(
+                    measurements=measurements,
+                    representation=definition["representation"],
+                    instance_fingerprint=fingerprint,
+                    size_mm=[
+                        measurements["bounds_mm"][1][axis] - measurements["bounds_mm"][0][axis]
+                        for axis in range(3)
+                    ],
+                )
 
     def execute(self, request: ExecuteRequest) -> dict[str, Any]:
         return self._execute(request)
@@ -2487,6 +2948,11 @@ class Engine:
         self, request: ExecuteRequest, *, created_object_id: str | None = None
     ) -> dict[str, Any]:
         payload = request.model_dump(mode="json")
+        if request.selection is None:
+            payload.pop("selection", None)
+        for serialized in payload["operations"]:
+            if serialized.get("object") is None:
+                serialized.pop("object", None)
         digest = self._fingerprint(payload)
         with self._connect() as connection:
             previous = self._prior(
@@ -2505,11 +2971,17 @@ class Engine:
                 != request.expected_revision
             ):
                 raise EngineError("revision_conflict", "Target pointer has changed")
+        self._validate_selection(request, source["document"])
         if len(request.operations) > 1:
             return self._batch(request, digest, source["document"])
         operation = request.operations[0]
         if (operation.name, operation.version) not in OPERATIONS:
             raise EngineError("unsupported_operation", "Operation version is unavailable")
+        if operation.object is not None:
+            try:
+                ObjectMetadata.model_validate(operation.object)
+            except ValueError as exc:
+                raise EngineError("invalid_input", str(exc), operation.id) from exc
         if operation.name in {"revision.fork", "revision.promote"}:
             return self._revision_action(request, digest)
         document: dict[str, Any] = source["document"]
@@ -2518,6 +2990,19 @@ class Engine:
             raise EngineError("invalid_input", "Operation ID already exists in source revision")
         if operation.name == "document.set_parameter":
             return self._set_parameter(request, digest, document)
+        if OPERATIONS[(operation.name, operation.version)].backend == "document":
+            return self._project_operation(request, digest, document, created_object_id)
+        for field in ("object_id", "target_id", "tool_id"):
+            target_id = operation.arguments.get(field)
+            linked = next(
+                (item for item in objects if item["id"] == target_id and item.get("definition_id")),
+                None,
+            )
+            if linked:
+                raise EngineError(
+                    "dependency_error",
+                    "Detach the instance before geometry edits, or explicitly edit its definition",
+                )
         original_arguments = operation.arguments
         try:
             resolved, dependencies = resolve(
@@ -2996,6 +3481,17 @@ class Engine:
                 raise EngineError(
                     "resource_limit", "Parametric history supports at most 32 modeling operations"
                 )
+        shared_definitions = {
+            item.get("definition_id") for item in objects.values() if item.get("definition_id")
+        }
+        if any(
+            objects[part.object_id].get("definition_id") or part.object_id in shared_definitions
+            for part in definition.parts
+        ):
+            raise EngineError(
+                "dependency_error",
+                "Detach linked instances before assigning mechanical joints; joint poses and reusable definition placements must not be conflated",
+            )
         normalized = definition.model_dump(mode="json")
         new_document = json.loads(json.dumps(document))
         updated_objects = {item["id"]: item for item in new_document["objects"]}
@@ -3863,6 +4359,7 @@ class Engine:
                             "idempotency_key": self._id("rebuild"),
                             "operations": [
                                 {
+                                    "object": record.get("object_metadata"),
                                     "id": record["id"],
                                     "name": record["name"],
                                     "version": record["version"],
@@ -3877,6 +4374,7 @@ class Engine:
                 rebuilt_document = staged.revision(request.workspace_id, revision)["document"]
                 updated_records = {item["id"]: item for item in rebuilt_document["operations"]}
                 new_document["objects"] = rebuilt_document["objects"]
+                new_document["groups"] = rebuilt_document.get("groups", [])
                 new_document["parameters"] = rebuilt_document["parameters"]
                 if "assembly" in rebuilt_document:
                     new_document["assembly"] = rebuilt_document["assembly"]
@@ -3956,9 +4454,19 @@ class Engine:
                     step = request.model_copy(
                         update={
                             "source_revision": revision,
+                            "selection": None,
                             "expected_revision": revision,
                             "idempotency_key": self._id("batch"),
-                            "operations": [operation.model_copy(update={"arguments": arguments})],
+                            "operations": [
+                                operation.model_copy(
+                                    update={
+                                        "arguments": arguments,
+                                        "object": resolve_results(operation.object, outputs)
+                                        if operation.object is not None
+                                        else None,
+                                    }
+                                )
+                            ],
                         }
                     )
                     result = staged._execute(step)
@@ -4008,6 +4516,35 @@ class Engine:
         result: dict[str, Any],
     ) -> dict[str, Any]:
         revision_id = result["result_revision"]
+        try:
+            if len(request.operations) == 1:
+                operation = request.operations[0]
+                if operation.object is not None:
+                    values = ObjectMetadata.model_validate(operation.object)
+                    identity = result.get("outputs", {}).get(operation.id, {}).get("object_id")
+                    item = project.nodes(new_document).get(identity)
+                    if item is None:
+                        raise ValueError("Object metadata requires an existing object output")
+                    project.metadata(item, values)
+                    for record in new_document["operations"]:
+                        if record["id"] == operation.id:
+                            record["object_metadata"] = operation.object
+            project.validate_structure(new_document)
+            if len(new_document["objects"]) > MAX_WORKSPACE_OBJECTS:
+                raise ValueError("Project exceeds its object limit")
+            self._update_instances(request.workspace_id, new_document, published)
+        except (ValueError, OSError, BackendFailure, OccBackendFailure) as exc:
+            raise EngineError("dependency_error", str(exc)) from exc
+        previous_nodes = project.nodes(
+            self.revision(request.workspace_id, request.source_revision)["document"]
+        )
+        current_nodes = project.nodes(new_document)
+        result["affected_objects"] = [
+            {"id": identity, "name": item.get("label", identity)}
+            for identity, item in current_nodes.items()
+            if previous_nodes.get(identity) != item
+        ]
+        result["removed_object_ids"] = sorted(set(previous_nodes) - set(current_nodes))
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             previous = self._prior(

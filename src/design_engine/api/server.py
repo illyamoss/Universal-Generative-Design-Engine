@@ -1,7 +1,7 @@
 """Local HTTP and MCP entry points for the first geometry slice."""
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -24,13 +24,26 @@ from design_engine.contracts import (
 from design_engine.delivery_contracts import DeliveryRequest
 from design_engine.inspection_contracts import InspectRequest
 from design_engine.jobs import AnalysisJobs
+from design_engine.project_contracts import ViewerSelection
 from design_engine.registry import OPERATIONS
 
 
 def build_app(data_root: Path | None = None) -> FastAPI:
     engine = Engine(data_root or Path(os.environ.get("UGDE_DATA_DIR", ".data")))
     jobs = AnalysisJobs(engine, os.environ.get("UGDE_BROKER_URL", "redis://127.0.0.1:6379/0"))
-    mcp = MCPServer("Universal Generative Design Engine", version="0.1.0")
+    mcp = MCPServer(
+        "Universal Generative Design Engine",
+        version="0.1.0",
+        instructions=(
+            "Before editing, read engine_get_project_context and engine_get_part for the exact revision. "
+            "For pronouns such as 'it', list viewer contexts and read the intended context; "
+            "never guess a project or first object. Freeze its selection_token in engine_execute.selection. "
+            "Use explicit object IDs and scope instance/definition; detach linked instances before local geometry edits. "
+            "Name new objects with operation.object.name, organize parent_id groups, and assign appearance colors. "
+            "Use parameter definitions to interpret thickness; inspect ambiguity instead of scaling arbitrary axes. "
+            "Metadata operations use the same registry and atomic execution as geometry."
+        ),
+    )
 
     def capabilities() -> dict[str, Any]:
         available = {definition.name: definition.capability() for definition in OPERATIONS.values()}
@@ -328,6 +341,46 @@ def build_app(data_root: Path | None = None) -> FastAPI:
             }
         return engine_execute(request)
 
+    def project_read(method: Callable[..., dict[str, Any]], *arguments: Any) -> dict[str, Any]:
+        try:
+            return method(*arguments)
+        except EngineError as exc:
+            return {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+
+    @mcp.tool()
+    def engine_list_projects() -> list[dict[str, Any]]:
+        """List named projects and their main revisions; IDs retain workspace compatibility."""
+        return engine.workspaces()
+
+    @mcp.tool()
+    def engine_get_viewer_contexts(workspace_id: str | None = None) -> list[dict[str, Any]]:
+        """List explicit viewer contexts and frozen selection tokens; choose rather than guess."""
+        return engine.viewer_contexts(workspace_id)
+
+    @mcp.tool()
+    def engine_get_project_context(
+        workspace_id: str, context_id: str | None = None
+    ) -> dict[str, Any]:
+        """Read project/tree summary, studies and optional selected parts for an explicit viewer."""
+        return project_read(engine.project_context, workspace_id, context_id)
+
+    @mcp.tool()
+    def engine_get_revision_history(workspace_id: str) -> dict[str, Any]:
+        """Read every retained revision and named branch head in a project."""
+        return project_read(engine.revision_history, workspace_id)
+
+    @mcp.tool()
+    def engine_get_model_tree(
+        workspace_id: str, revision_id: str, offset: int = 0, limit: int = 64
+    ) -> dict[str, Any]:
+        """Read paged revision-owned part/assembly paths, instance links and appearance."""
+        return project_read(engine.project_tree, workspace_id, revision_id, offset, limit)
+
+    @mcp.tool()
+    def engine_get_part(workspace_id: str, revision_id: str, object_id: str) -> dict[str, Any]:
+        """Read a named part's actual features, editable parameters, measurements and instance relationships."""
+        return project_read(engine.project_part, workspace_id, revision_id, object_id)
+
     @mcp.tool()
     def engine_get_workspace(workspace_id: str) -> dict[str, Any]:
         """Read the current main revision of a workspace."""
@@ -405,6 +458,55 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         except EngineError as exc:
             raise HTTPException(
                 status_code=404, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
+
+    def project_http(result: dict[str, Any]) -> dict[str, Any]:
+        if result.get("status") == "failed":
+            error = result["error"]
+            raise HTTPException(
+                status_code=404 if error["code"] == "not_found" else 422, detail=error
+            )
+        return result
+
+    @app.get("/api/workspaces/{workspace_id}/context")
+    def get_project_context(workspace_id: str, context_id: str | None = None) -> dict[str, Any]:
+        return project_http(engine_get_project_context(workspace_id, context_id))
+
+    @app.get("/api/workspaces/{workspace_id}/revisions/{revision_id}/tree")
+    def get_model_tree(
+        workspace_id: str, revision_id: str, offset: int = 0, limit: int = 64
+    ) -> dict[str, Any]:
+        return project_http(engine_get_model_tree(workspace_id, revision_id, offset, limit))
+
+    @app.get("/api/workspaces/{workspace_id}/revisions/{revision_id}/parts/{object_id}")
+    def get_part(workspace_id: str, revision_id: str, object_id: str) -> dict[str, Any]:
+        return project_http(engine_get_part(workspace_id, revision_id, object_id))
+
+    @app.post("/api/viewer-contexts/{context_id}/heartbeat")
+    def heartbeat_viewer(context_id: str) -> dict[str, str]:
+        try:
+            return engine.heartbeat_viewer(context_id)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=404, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
+
+    @app.post("/api/viewer-contexts")
+    def create_viewer_context(selection: ViewerSelection) -> dict[str, Any]:
+        return update_viewer_context_value(selection, None)
+
+    @app.put("/api/viewer-contexts/{context_id}")
+    def update_viewer_context(context_id: str, selection: ViewerSelection) -> dict[str, Any]:
+        return update_viewer_context_value(selection, context_id)
+
+    def update_viewer_context_value(
+        selection: ViewerSelection, context_id: str | None
+    ) -> dict[str, Any]:
+        try:
+            return engine.set_viewer_selection(selection, context_id)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=409, detail={"code": exc.code, "message": str(exc)}
             ) from exc
 
     @app.get("/api/workspaces/{workspace_id}/revisions")
