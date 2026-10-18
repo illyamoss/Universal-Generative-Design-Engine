@@ -105,7 +105,7 @@ Python/TypeScript types, lint/format checks and production build passed. Vite re
 existing warning about the single JavaScript bundle exceeding 500 kB. Remote CI is not claimed
 as run here; the required OpenCASCADE CI job now includes the project acceptance tests.
 
-The minimal docked viewer and contextual selection-card presentation are specified in
-[viewer contract v9](04-inspection-and-viewer.md#minimal-project-shell-and-selection-card-v9).
+The minimal floating viewer sidebar and contextual selection-card presentation are specified in
+[viewer contract v10](04-inspection-and-viewer.md#minimal-project-shell-and-selection-card-v10).
 C captures/restores isolated object IDs independently of the active MCP selection;
 Escape therefore clears focus without losing isolation or prior manual visibility.

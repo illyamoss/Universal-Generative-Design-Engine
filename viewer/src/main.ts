@@ -435,10 +435,7 @@ async function refreshRevisionHistory(): Promise<void> {
 function setHistoryOpen(open: boolean): void {
   if (open) browser.setOpen(false);
   historyPanel.hidden = !open;
-  app!.classList.toggle(
-    "dock-open",
-    open || !document.querySelector<HTMLElement>("#model-panel")!.hidden,
-  );
+  app!.classList.toggle("sidebar-open", open);
   historyTrigger.setAttribute("aria-expanded", String(open));
   try {
     localStorage.setItem("ugde-navigation", open ? "history" : "closed");
@@ -605,32 +602,6 @@ function hasAuthoredMaterials(value: unknown): boolean {
   });
 }
 
-const dockSize = document.createElement("input");
-dockSize.type = "range";
-dockSize.min = "240";
-dockSize.max = "380";
-dockSize.value = "280";
-dockSize.id = "dock-size";
-dockSize.setAttribute("aria-label", "Navigation width");
-document.querySelector("#model-panel")!.append(dockSize);
-try {
-  const savedWidth = Number(localStorage.getItem("ugde-dock-width"));
-  if (savedWidth >= 240 && savedWidth <= 380) dockSize.value = String(savedWidth);
-} catch (error) {
-  console.debug("Navigation preference unavailable", error);
-}
-function applyDockWidth(): void {
-  document.documentElement.style.setProperty("--dock-width", `${dockSize.value}px`);
-}
-applyDockWidth();
-dockSize.addEventListener("input", applyDockWidth);
-dockSize.addEventListener("change", () => {
-  try {
-    localStorage.setItem("ugde-dock-width", dockSize.value);
-  } catch (error) {
-    console.debug("Navigation preference unavailable", error);
-  }
-});
 const viewportObserver = new ResizeObserver(resize);
 viewportObserver.observe(canvas);
 window.addEventListener("resize", resize);

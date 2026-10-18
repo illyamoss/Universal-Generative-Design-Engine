@@ -229,12 +229,7 @@ export class ProjectBrowser {
       document.querySelector<HTMLElement>("#history-panel")!.hidden = true;
       document.querySelector("#history-trigger")!.setAttribute("aria-expanded", "false");
     }
-    document
-      .querySelector("#app")!
-      .classList.toggle(
-        "dock-open",
-        open || !document.querySelector<HTMLElement>("#history-panel")!.hidden,
-      );
+    document.querySelector("#app")!.classList.toggle("sidebar-open", open);
   }
 
   toggleIsolation(): void {
