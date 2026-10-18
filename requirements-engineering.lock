@@ -184,6 +184,8 @@ mdurl==0.1.2
     # via
     #   -c requirements-engineering.lock
     #   markdown-it-py
+mpmath==1.3.0
+    # via sympy
 mypy==2.4.0
     # via
     #   -c requirements-engineering.lock
@@ -298,6 +300,8 @@ python-multipart==0.0.32
     # via
     #   -c requirements-engineering.lock
     #   mcp
+pymoto==2.0.1
+    # via universal-generative-design-engine (pyproject.toml)
 pyvista==0.49.1
     # via
     #   -c requirements-engineering.lock
@@ -361,6 +365,8 @@ starlette==1.8.0
     #   fastapi
     #   mcp
     #   sse-starlette
+sympy==1.14.0
+    # via pymoto
 trimesh==5.1.1
     # via
     #   -c requirements-engineering.lock

@@ -56,7 +56,7 @@ def _run_problem(
             [arguments.objective.quantity, *(item.quantity for item in arguments.constraints)]
         )
     )
-    response_index = {name: index for index, name in enumerate(response_names)}
+    response_indices = {name: index for index, name in enumerate(response_names)}
     candidate_rows: list[dict[str, Any]] = []
     failed_objective = 1e30
     cache: dict[tuple[float, ...], dict[str, Any]] = {}
@@ -119,7 +119,7 @@ def _run_problem(
                     else float(objective)
                 )
                 outputs["evidence_gate"] = 1.0 if candidate.get("adequacy") == "pass" else 0.0
-            for quantity, index in response_index.items():
+            for quantity, index in response_indices.items():
                 value = metrics.get(quantity, {}).get("value", 0.0)
                 outputs[f"response_{index}"] = (
                     float(value)
@@ -148,8 +148,16 @@ def _run_problem(
                     )
                 partials["driver_objective", f"x_{index}"] = sign * float(derivative)
                 partials["evidence_gate", f"x_{index}"] = 0.0
-                for response_index in range(len(response_names)):
-                    partials[f"response_{response_index}", f"x_{index}"] = float(derivative)
+                for quantity, response_slot in response_indices.items():
+                    response_gradient = gradients.get(quantity, {})
+                    response_derivative = response_gradient.get(variable.name)
+                    if not isinstance(response_derivative, (int, float)) or not math.isfinite(
+                        response_derivative
+                    ):
+                        raise OptimizationFailure(
+                            f"SU2 did not return a finite {quantity} gradient for {variable.name!r}"
+                        )
+                    partials[f"response_{response_slot}", f"x_{index}"] = float(response_derivative)
 
     problem = om.Problem(reports=False)
     problem.model.add_subsystem("evaluation", EvaluationComponent(), promotes=["*"])
@@ -171,7 +179,7 @@ def _run_problem(
     if mode != "adjoint":
         problem.model.add_constraint("evidence_gate", lower=1.0)
     for constraint in arguments.constraints:
-        index = response_index[constraint.quantity]
+        index = response_indices[constraint.quantity]
         limits: dict[str, float] = {}
         if constraint.minimum is not None:
             limits["lower"] = constraint.minimum

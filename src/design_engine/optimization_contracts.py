@@ -10,6 +10,19 @@ from design_engine.contracts import StrictModel
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 ParameterName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]
 MAX_OPTIMIZATION_EVALUATIONS = 24
+SU2_ADJOINT_COEFFICIENTS = frozenset(
+    {
+        "DRAG",
+        "LIFT",
+        "SIDEFORCE",
+        "MOMENT_X",
+        "MOMENT_Y",
+        "MOMENT_Z",
+        "FORCE_X",
+        "FORCE_Y",
+        "FORCE_Z",
+    }
+)
 
 
 class AnalysisCase(StrictModel):
@@ -169,7 +182,7 @@ class FFDVariable(StrictModel):
 
 
 class AdjointArguments(OptimizationCommon):
-    """SU2 discrete-adjoint shape optimization on steady laminar internal flow."""
+    """SU2 coefficient-adjoint shape optimization on steady laminar internal flow."""
 
     constraints: list[ResponseConstraint] = Field(default_factory=list, max_length=12)
     ffd_box: FFDBox
@@ -180,10 +193,21 @@ class AdjointArguments(OptimizationCommon):
     def qualified_adjoint_scope(self) -> Self:
         if self.analysis.name != "analysis.fluid_internal":
             raise ValueError("SU2 adjoint requires the internal-fluid analysis operation")
-        if self.objective.quantity != "DRAG":
-            raise ValueError("SU2 adjoint currently supports only the DRAG objective")
-        if self.constraints:
-            raise ValueError("SU2 adjoint currently supports an unconstrained DRAG objective")
+        if self.objective.quantity not in SU2_ADJOINT_COEFFICIENTS:
+            raise ValueError(
+                "SU2 adjoint objective must be a supported force or moment coefficient: "
+                f"{', '.join(sorted(SU2_ADJOINT_COEFFICIENTS))}"
+            )
+        for constraint in self.constraints:
+            if constraint.quantity not in SU2_ADJOINT_COEFFICIENTS:
+                raise ValueError(
+                    f"SU2 adjoint constraint {constraint.quantity!r} must be a supported "
+                    "force or moment coefficient"
+                )
+            if constraint.unit != "1":
+                raise ValueError(
+                    f"SU2 coefficient constraint {constraint.quantity!r} requires unit '1'"
+                )
         names = [variable.name for variable in self.variables]
         if len(names) != len(set(names)):
             raise ValueError("FFD variable names must be unique")
@@ -197,4 +221,23 @@ class AdjointArguments(OptimizationCommon):
             for variable in self.variables
         ):
             raise ValueError("FFD control-point index exceeds the declared box degree")
+        return self
+
+
+class TopologyArguments(StrictModel):
+    """Library-backed 3D SIMP topology optimization for linear isotropic statics."""
+
+    object_id: str = Field(min_length=1)
+    analysis: AnalysisCase
+    volume_fraction: Finite = Field(default=0.3, gt=0.05, lt=0.95)
+    voxel_size_mm: Finite = Field(gt=0, le=1000)
+    filter_radius_elements: Finite = Field(default=2.0, ge=1, le=8)
+    iso_density: Finite = Field(default=0.5, gt=0, lt=1)
+    max_iterations: int = Field(default=80, ge=2, le=200)
+    relative_tolerance: Finite = Field(default=1e-3, gt=0, lt=0.1)
+
+    @model_validator(mode="after")
+    def structural_analysis_only(self) -> Self:
+        if self.analysis.name != "analysis.structural":
+            raise ValueError("SIMP topology optimization requires analysis.structural")
         return self

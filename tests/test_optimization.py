@@ -19,6 +19,7 @@ from design_engine.adapters.optimization import _run_problem
 from design_engine.analysis_contracts import AnalysisRequest, FluidArguments
 from design_engine.contracts import ExecuteRequest
 from design_engine.optimization_contracts import (
+    SU2_ADJOINT_COEFFICIENTS,
     AdjointArguments,
     ContinuousVariable,
     FFDBox,
@@ -161,6 +162,66 @@ def test_openmdao_slsqp_uses_exact_adjoint_partials() -> None:
     assert "finite gradient" in failed_driver["error"]
 
 
+def test_adjoint_response_constraints_use_their_own_solver_gradients() -> None:
+    arguments = AdjointArguments.model_validate(
+        {
+            "object_id": "duct",
+            "analysis": {"name": "analysis.fluid_internal", "arguments": {}},
+            "objective": {"quantity": "DRAG"},
+            "constraints": [{"quantity": "LIFT", "unit": "1", "minimum": 0.25}],
+            "ffd_box": {
+                "corners_m": [
+                    [0, 0, 0],
+                    [1, 0, 0],
+                    [1, 1, 0],
+                    [0, 1, 0],
+                    [0, 0, 1],
+                    [1, 0, 1],
+                    [1, 1, 1],
+                    [0, 1, 1],
+                ],
+                "degree": [2, 2, 2],
+            },
+            "variables": [
+                {
+                    "name": "bend",
+                    "control_point": [1, 0, 1],
+                    "direction": [0, 1, 0],
+                    "lower_m": 0,
+                    "upper_m": 1,
+                    "initial_m": 0.8,
+                }
+            ],
+            "max_evaluations": 8,
+        }
+    )
+
+    def evaluate(values: dict[str, float]) -> dict:
+        position = values["bend"]
+        return {
+            "parameters": {"bend": position},
+            "status": "succeeded",
+            "adequacy": "pass",
+            "feasible": True,
+            "quantities": {
+                "DRAG": {"value": (position - 0.2) ** 2},
+                "LIFT": {"value": position},
+            },
+            "gradients": {
+                "DRAG": {"bend": 2 * (position - 0.2)},
+                "LIFT": {"bend": 1.0},
+            },
+        }
+
+    candidates, _driver = _run_problem(
+        arguments, list(arguments.variables), evaluate, mode="adjoint"
+    )
+    feasible = [item for item in candidates if item.get("feasible")]
+    assert feasible
+    best = min(feasible, key=lambda item: item["quantities"]["DRAG"]["value"])
+    assert best["parameters"]["bend"] == pytest.approx(0.25, abs=1e-6)
+
+
 def test_adjoint_contract_requires_ordered_ffd_geometry_and_distinct_points() -> None:
     box = {
         "corners_m": [
@@ -197,6 +258,10 @@ def test_adjoint_contract_requires_ordered_ffd_geometry_and_distinct_points() ->
         "variables": [variable],
     }
     AdjointArguments.model_validate(arguments)
+    for quantity in SU2_ADJOINT_COEFFICIENTS:
+        AdjointArguments.model_validate({**arguments, "objective": {"quantity": quantity}})
+    with pytest.raises(ValidationError, match="supported force or moment coefficient"):
+        AdjointArguments.model_validate({**arguments, "objective": {"quantity": "PRESSURE_DROP"}})
 
 
 @pytest.mark.usefixtures("native_python", "qualified_analysis")

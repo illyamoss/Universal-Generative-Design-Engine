@@ -25,7 +25,13 @@ dev = ["httpx==0.28.1", "mypy==2.4.0", "pytest==9.1.1", "ruff==0.17.1"]
 render = ["pyvista==0.49.1", "vtk==9.7.1", "pillow==12.3.0"]
 delivery = ["lxml==6.1.3", "networkx==3.7"]
 jobs = ["celery[redis]==5.6.3"]
-optimization = ["openmdao==3.45.1", "scipy==1.18.1"]
+optimization = [
+  "openmdao==3.45.1",
+  "pymoto==2.0.1",
+  "pyvista==0.49.1",
+  "scipy==1.18.1",
+  "vtk==9.7.1",
+]
 
 [tool.mypy]
 strict = true

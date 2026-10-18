@@ -30,6 +30,7 @@ Retain precision and freeform engineering geometry, primitives, sweeps, lofts, a
 | Structural and thermal physics | CalculiX |
 | Fluid physics and supported adjoints | SU2 |
 | Experiment execution and optimization | OpenMDAO with compatible established drivers |
+| Library-backed SIMP topology optimization | pyMOTO, with VTK surface extraction and OpenCASCADE B-Rep transfer |
 | Engineering snapshots and field processing | PyVista/VTK |
 | Interactive viewer | Three.js/WebGL2, GLTFLoader, OrbitControls |
 | API, protocol, jobs | FastAPI, official MCP SDK, Celery/Redis |
@@ -107,7 +108,7 @@ Gmsh is the default mesher, not a guarantee that every geometry or boundary-laye
 2. Derivative-free optimization through a compatible existing driver, with variable-type and constraint support verified before execution.
 3. Adjoint/gradient optimization through OpenMDAO with solver-supported sensitivities and a qualified geometry-to-solver derivative path.
 
-Each mode declares variables, bounds, objectives, constraints, budget and stopping conditions. Discrete choices and topology changes are not assumed differentiable. Do not silently substitute another method for an adjoint request. Check derivatives on small fixtures; independently reanalyze the final candidate. General topology optimization uses a qualified existing implementation when a complete path is unavailable in the selected stack.
+Each mode declares variables, bounds, objectives, constraints, budget and stopping conditions. Discrete choices and topology changes are not assumed differentiable. Do not silently substitute another method for an adjoint request. SU2 coefficient adjoints use its FFD derivatives; native derivative qualification is fixture-specific. Linear-static isotropic SIMP topology optimization uses pyMOTO; candidates still require independent adequacy and manufacturing checks. Independently reanalyze every final candidate.
 
 Process success, convergence, mesh adequacy, temporal adequacy and requirement satisfaction are separate result fields. Explicit mesh and transient time-step studies retain every level and compare declared quantities with convergence/conservation evidence; numerical passes are scoped as specified in [29](29-analysis-verification.md). Constraints are pass/fail/not-evaluated with evidence; changed inputs invalidate dependent evidence. No screenshot substitutes for numerical checks.
 

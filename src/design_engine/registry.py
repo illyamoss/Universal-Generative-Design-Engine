@@ -79,6 +79,7 @@ from design_engine.optimization_contracts import (
     AdjointArguments,
     MinimizeArguments,
     SweepArguments,
+    TopologyArguments,
 )
 from design_engine.parameter_bindings import input_schema
 
@@ -128,6 +129,22 @@ class OperationDefinition:
                     qualification.update(
                         status="unverified",
                         reason="Installed render versions differ from the qualified lock",
+                    )
+        if self.backend == "pymoto/vtk":
+            expected = {"pymoto": "2.0.1", "pyvista": "0.49.1", "vtk": "9.7.1"}
+            try:
+                installed = {name: version(name) for name in expected}
+            except PackageNotFoundError:
+                qualification.update(
+                    status="unverified",
+                    reason="Install the optimization extra for pyMOTO and VTK topology support",
+                )
+            else:
+                qualification["backend_versions"] = installed
+                if installed != expected:
+                    qualification.update(
+                        status="unverified",
+                        reason="Topology dependencies differ from the qualified versions",
                     )
         if self.name == "artifact.export":
             try:
@@ -236,9 +253,11 @@ class OperationDefinition:
                 ],
                 status=self.qualification_status or "unverified",
                 reason=self.qualification_reason,
+                implemented_scope=(
+                    "steady laminar internal-flow DRAG, LIFT, SIDEFORCE, MOMENT_X/Y/Z and FORCE_X/Y/Z objectives or coefficient constraints using SU2 FFD mesh control points"
+                ),
                 qualified_scope=(
-                    "steady laminar internal-flow drag optimization using SU2 FFD mesh control points; "
-                    "transient, turbulent, constrained, and arbitrary CAD-parameter gradients are not enabled"
+                    "pinned steady laminar DRAG FFD fixture passes centered finite differences and queued three-mesh confirmation; additional coefficients and constraint gradients are implemented but lack their own derivative fixtures; turbulent/transient flow and arbitrary CAD-parameter gradients remain unsupported"
                 ),
                 runtime={
                     "image": "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0",
@@ -248,6 +267,22 @@ class OperationDefinition:
                     "native_timeout_seconds": 600,
                     "availability": "checked at execution",
                 },
+            )
+        if self.backend == "pymoto/vtk":
+            qualification.update(
+                status=self.qualification_status or "unverified",
+                reason=self.qualification_reason,
+                qualified_scope=(
+                    "3D linear-static compliance SIMP topology optimization for one closed CAD solid, "
+                    "one measured isotropic elastic material, planar zero supports and nodal forces; "
+                    "density filter and volume fraction enforced; exported voxel field and faceted STEP"
+                ),
+                adequacy_limits=(
+                    "Solver convergence and mesh-refinement adequacy of the optimized candidate, stress limits and manufacturing checks are not evaluated automatically"
+                ),
+                native_tests=[
+                    "tests/test_topology_optimization.py::test_pymoto_simp_produces_feasible_density_and_closed_cad"
+                ],
             )
         if self.name.startswith("analysis."):
             qualification["numerical_verification"] = {
@@ -381,8 +416,21 @@ OPERATIONS = {
         effect="derive",
         qualification_status="verified",
         qualification_reason=(
-            "Pinned SU2 8.5.0 FFD gradients pass centered finite differences within 5%; "
-            "queued laminar drag optimization passes independent three-mesh confirmation"
+            "Pinned SU2 8.5.0 DRAG FFD gradients pass centered finite differences within 5%; "
+            "additional SU2 force/moment adjoints are implemented but not independently gradient-qualified"
+        ),
+    ),
+    ("optimization.topology", 1): OperationDefinition(
+        "optimization.topology",
+        1,
+        TopologyArguments,
+        backend="pymoto/vtk",
+        representation="voxel_density+faceted_step+analysis_evidence",
+        effect="derive",
+        qualification_status="verified",
+        qualification_reason=(
+            "Real pyMOTO 2.0.1 SIMP/MMA and VTK threshold extraction pass a static cantilever fixture; "
+            "OpenCASCADE 8.0.1 sews the threshold surface into round-tripped faceted STEP solids"
         ),
     ),
     ("manufacturing.check", 1): OperationDefinition(

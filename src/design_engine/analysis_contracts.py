@@ -702,6 +702,18 @@ class FluidArguments(MeshSettings):
     regions: list[FluidBoundary] = Field(min_length=2)
     density_kg_m3: Positive
     dynamic_viscosity_pa_s: Positive
+    reference_area_m2: Positive = Field(
+        default=1.0,
+        description="Reference area used to normalize SU2 force coefficients.",
+    )
+    moment_reference_length_m: Positive = Field(
+        default=1.0,
+        description="Reference length used to normalize SU2 moment coefficients.",
+    )
+    moment_reference_point_m: tuple[Finite, Finite, Finite] = Field(
+        default=(0.0, 0.0, 0.0),
+        description="Global XYZ origin for SU2 moment coefficients, in meters.",
+    )
     turbulence_model: Literal["none", "SA", "SST"] = "none"
     transient: TransientFlow | None = None
     initial_velocity_m_s: tuple[Finite, Finite, Finite] | None = None
@@ -806,6 +818,7 @@ class AnalysisOperation(StrictModel):
         "optimization.sweep",
         "optimization.minimize",
         "optimization.adjoint",
+        "optimization.topology",
     ]
     version: Literal[1] = 1
     arguments: dict[str, object]

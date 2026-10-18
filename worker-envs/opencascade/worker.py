@@ -8,15 +8,18 @@ from typing import Any
 
 import OCC
 from OCC.Core.Bnd import Bnd_Box
+from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCC.Core.BRepBndLib import brepbndlib
 from OCC.Core.BRepBuilderAPI import (
     BRepBuilderAPI_MakeFace,
     BRepBuilderAPI_MakePolygon,
+    BRepBuilderAPI_MakeSolid,
     BRepBuilderAPI_Transform,
 )
 from OCC.Core.BRepCheck import BRepCheck_Analyzer
 from OCC.Core.BRepGProp import brepgprop
+from OCC.Core.BRepLib import breplib
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCC.Core.BRepPrimAPI import (
@@ -36,8 +39,10 @@ from OCC.Core.STEPControl import (
     STEPControl_Writer,
 )
 from OCC.Core.StlAPI import StlAPI_Writer
-from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX
 from OCC.Core.TopExp import TopExp_Explorer
+from OCC.Core.TopoDS import TopoDS_Compound, topods
+from OCC.Extend.DataExchange import read_stl_file
 from solid_features import (
     FEATURES,
     SelectionFailure,
@@ -243,7 +248,46 @@ def main() -> None:
     request: dict[str, Any] = json.load(sys.stdin)
     primitive, parameters = request["primitive"], request["parameters"]
     import_metadata: dict[str, Any] = {}
-    if primitive == "cad_import":
+    if primitive == "cad_mesh_to_step":
+        source_stl = Path(parameters["source_stl_path"])
+        if not source_stl.is_file() or source_stl.stat().st_size == 0:
+            raise ValueError("Mesh-to-STEP conversion requires a nonempty managed STL source")
+        sewed = read_stl_file(str(source_stl), sew_shape=True, make_solid=False)
+        shells = members(sewed, TopAbs_SHELL)
+        if sewed.IsNull() or not 1 <= len(shells) <= 128:
+            raise ValueError(
+                "OpenCASCADE could not sew the optimized surface into valid closed solids"
+            )
+        solids = []
+        for shell in shells:
+            if not shell.Closed():
+                raise ValueError("Optimized surface contains an open shell")
+            solid_builder = BRepBuilderAPI_MakeSolid(topods.Shell(shell))
+            if not solid_builder.IsDone():
+                raise ValueError("OpenCASCADE could not convert a closed shell into a solid")
+            solid = solid_builder.Solid()
+            if not breplib.OrientClosedSolid(solid):
+                raise ValueError("OpenCASCADE could not orient a closed optimized shell")
+            solids.append(solid)
+        if len(solids) == 1:
+            shape = solids[0]
+        else:
+            shape = TopoDS_Compound()
+            compound_builder = BRep_Builder()
+            compound_builder.MakeCompound(shape)
+            for solid in solids:
+                compound_builder.Add(shape, solid)
+        if has_free_geometry(shape) or not BRepCheck_Analyzer(shape).IsValid():
+            raise ValueError("Optimized surface did not produce valid closed solids")
+        for solid in members(shape, TopAbs_SOLID):
+            solid_volume = measure(solid)[0]
+            if (
+                not BRepCheck_Analyzer(solid).IsValid()
+                or not math.isfinite(solid_volume)
+                or solid_volume <= 0
+            ):
+                raise ValueError("Optimized surface contains an invalid or zero-volume solid")
+    elif primitive == "cad_import":
         shape, import_metadata = import_step(parameters)
         if not 1 <= solid_count(shape) <= 128 or has_free_geometry(shape):
             raise ValueError(

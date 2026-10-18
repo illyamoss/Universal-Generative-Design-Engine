@@ -23,6 +23,7 @@ from design_engine.adapters import delivery as delivery_adapter
 from design_engine.adapters import inspection as inspection_adapter
 from design_engine.adapters import openvdb as openvdb_adapter
 from design_engine.adapters import optimization as optimization_adapter
+from design_engine.adapters import topology as topology_adapter
 from design_engine.adapters.job_store import JobStore
 from design_engine.adapters.manifold import (
     BackendFailure,
@@ -41,7 +42,7 @@ from design_engine.adapters.opencascade import (
 )
 from design_engine.adapters.openvdb import BackendFailure as OpenVDBBackendFailure
 from design_engine.adapters.parameter_expressions import evaluate
-from design_engine.analysis_contracts import AnalysisRequest, FluidArguments
+from design_engine.analysis_contracts import AnalysisRequest, FluidArguments, StructuralArguments
 from design_engine.assembly_contracts import ConfigureAssemblyArguments, DefineAssemblyArguments
 from design_engine.batches import BatchInputError, preflight, resolve_results
 from design_engine.comparison import compare_documents
@@ -92,6 +93,7 @@ from design_engine.optimization_contracts import (
     MinimizeArguments,
     SweepArguments,
     SweepVariable,
+    TopologyArguments,
 )
 from design_engine.parameter_bindings import resolve
 from design_engine.registry import ADVANCED_CAD_MODELS, CAD_CREATIONS, OPERATIONS
@@ -1052,6 +1054,10 @@ class Engine:
         output_directory = Path(tempfile.mkdtemp(prefix="ugde-adjoint-optimization-"))
         candidate_count = 0
         candidate_runs: dict[int, Path] = {}
+        response_names = [
+            arguments.objective.quantity,
+            *(item.quantity for item in arguments.constraints),
+        ]
 
         def check_cancelled() -> None:
             if cancelled is not None and cancelled():
@@ -1063,6 +1069,7 @@ class Engine:
             *,
             compute_gradient: bool,
             label: str,
+            export_editable_shape: bool = False,
         ) -> tuple[dict[str, Any], Path]:
             check_cancelled()
             run_directory = output_directory / label
@@ -1075,12 +1082,13 @@ class Engine:
                 "object_id": arguments.object_id,
                 "analysis": analysis_arguments,
                 "objective": arguments.objective.model_dump(mode="json"),
-                "constraints": [],
+                "constraints": [item.model_dump(mode="json") for item in arguments.constraints],
                 "max_evaluations": arguments.max_evaluations,
                 "ffd_box": arguments.ffd_box.model_dump(mode="json"),
                 "variables": [item.model_dump(mode="json") for item in arguments.variables],
                 "values": values,
                 "compute_gradient": compute_gradient,
+                "export_editable_shape": export_editable_shape,
             }
             (run_directory / "request.json").write_text(
                 json.dumps({"name": "optimization.adjoint", "arguments": worker_arguments}),
@@ -1125,12 +1133,22 @@ class Engine:
                 "mesh_ffd.su2",
                 "regions.json",
                 "os-packages.txt",
+                "optimized_surface.stl",
             }
             for path in directory.iterdir():
                 if path.is_dir():
                     if path.name != "worker_source":
                         shutil.rmtree(path, ignore_errors=True)
-                elif path.name not in keep:
+                elif path.name not in keep and not path.name.startswith(
+                    (
+                        "adjoint_",
+                        "projection_",
+                        "history_adjoint_",
+                        "solution_adj_",
+                        "restart_adj_",
+                        "of_grad",
+                    )
+                ):
                     path.unlink(missing_ok=True)
 
         def evaluate(values: dict[str, float]) -> dict[str, Any]:
@@ -1154,13 +1172,14 @@ class Engine:
                 quality = report.get("mesh_quality") == "pass"
                 converged = flow.get("convergence") == "converged"
                 conserved = flow.get("conservation", {}).get("status") == "pass"
-                objective = report.get("objective", {})
-                value = objective.get("value")
-                gradients = report.get("gradients", {}).get("DRAG", {})
+                response_quantities = report.get("quantities", {})
+                gradients = report.get("gradients", {})
+                constraints_satisfied = True
                 gradient_valid = (
                     all(
-                        isinstance(gradients.get(variable.name), (int, float))
-                        and math.isfinite(gradients[variable.name])
+                        isinstance(gradients.get(quantity, {}).get(variable.name), (int, float))
+                        and math.isfinite(gradients[quantity][variable.name])
+                        for quantity in response_names
                         for variable in arguments.variables
                     )
                     and report.get("adjoint_convergence", {}).get("status") == "converged"
@@ -1183,10 +1202,30 @@ class Engine:
                         f"(relative imbalance={balance.get('relative_imbalance')}, "
                         f"tolerance={balance.get('relative_tolerance')})"
                     )
-                if not isinstance(value, (int, float)) or not math.isfinite(value):
-                    failures.append("DRAG objective is missing or nonfinite")
+                if any(
+                    not isinstance(response_quantities.get(quantity, {}).get("value"), (int, float))
+                    or not math.isfinite(response_quantities[quantity]["value"])
+                    for quantity in response_names
+                ):
+                    failures.append(
+                        "one or more requested force or moment coefficients are missing or nonfinite"
+                    )
                 if not gradient_valid:
                     failures.append("converged finite adjoint gradients are missing")
+                for constraint in arguments.constraints:
+                    response = response_quantities.get(constraint.quantity, {}).get("value")
+                    if not isinstance(response, (int, float)) or not math.isfinite(response):
+                        continue
+                    if constraint.minimum is not None and response < constraint.minimum:
+                        constraints_satisfied = False
+                        failures.append(
+                            f"{constraint.quantity} is below its minimum {constraint.minimum}"
+                        )
+                    if constraint.maximum is not None and response > constraint.maximum:
+                        constraints_satisfied = False
+                        failures.append(
+                            f"{constraint.quantity} is above its maximum {constraint.maximum}"
+                        )
                 status = (
                     "succeeded"
                     if report.get("execution") == "succeeded"
@@ -1194,8 +1233,12 @@ class Engine:
                     and converged
                     and conserved
                     and gradient_valid
-                    and isinstance(value, (int, float))
-                    and math.isfinite(value)
+                    and constraints_satisfied
+                    and all(
+                        isinstance(response_quantities.get(quantity, {}).get("value"), (int, float))
+                        and math.isfinite(response_quantities[quantity]["value"])
+                        for quantity in response_names
+                    )
                     else "failed"
                 )
                 candidate = {
@@ -1205,11 +1248,8 @@ class Engine:
                     "adequacy": "pass" if status == "succeeded" else "not_evaluated",
                     "mesh_adequacy": "not_evaluated",
                     "feasible": status == "succeeded",
-                    "quantities": (
-                        {"DRAG": {"value": float(value), "unit": "1"}}
-                        if status == "succeeded"
-                        else {}
-                    ),
+                    "constraints_satisfied": constraints_satisfied,
+                    "quantities": response_quantities if status == "succeeded" else {},
                     "gradients": report.get("gradients", {}),
                     "gradient_source": report.get("gradient_source"),
                     "convergence": flow.get("convergence", "not_evaluated"),
@@ -1241,7 +1281,8 @@ class Engine:
             successful = [item for item in candidates if item.get("feasible")]
             reverse = arguments.objective.direction == "maximize"
             successful.sort(
-                key=lambda item: float(item["quantities"]["DRAG"]["value"]), reverse=reverse
+                key=lambda item: float(item["quantities"][arguments.objective.quantity]["value"]),
+                reverse=reverse,
             )
             report: dict[str, Any] = {
                 "status": "completed",
@@ -1266,6 +1307,12 @@ class Engine:
                     "variables": [item.model_dump(mode="json") for item in arguments.variables],
                     "source_cad_mutated": False,
                 },
+                "response_quantities": response_names,
+                "derivative_qualification": (
+                    "native_fixture_qualified_for_DRAG_only"
+                    if set(response_names) == {"DRAG"}
+                    else "additional_force_moment_responses_are_not_individually_gradient_qualified"
+                ),
                 "mesh_refinement": {"requested_sizes_mm": mesh_sizes, "levels": []},
                 "evaluations": candidates,
                 "selected_candidate": None,
@@ -1280,6 +1327,7 @@ class Engine:
                 }
                 refinement_levels = []
                 final_run_directory: Path | None = None
+                constraints_pass_all_meshes = True
                 for index, size in enumerate(mesh_sizes):
                     level_arguments = dict(fluid_arguments)
                     level_arguments["size_mm"] = size
@@ -1288,16 +1336,38 @@ class Engine:
                         values,
                         compute_gradient=False,
                         label=f"confirmation_{index:03d}",
+                        export_editable_shape=index == len(mesh_sizes) - 1,
                     )
                     flow = level.get("flow", {})
                     objective = level.get("objective", {})
+                    objective_value = objective.get("value")
+                    level_quantities = level.get("quantities", {})
+                    quantities_valid = all(
+                        isinstance(level_quantities.get(quantity, {}).get("value"), (int, float))
+                        and math.isfinite(level_quantities[quantity]["value"])
+                        for quantity in response_names
+                    )
+                    level_constraints_pass = quantities_valid and all(
+                        (
+                            constraint.minimum is None
+                            or level_quantities[constraint.quantity]["value"] >= constraint.minimum
+                        )
+                        and (
+                            constraint.maximum is None
+                            or level_quantities[constraint.quantity]["value"] <= constraint.maximum
+                        )
+                        for constraint in arguments.constraints
+                    )
+                    constraints_pass_all_meshes &= level_constraints_pass
                     if (
                         level.get("execution") != "succeeded"
                         or level.get("mesh_quality") != "pass"
                         or flow.get("convergence") != "converged"
                         or flow.get("conservation", {}).get("status") != "pass"
-                        or not isinstance(objective.get("value"), (int, float))
-                        or not math.isfinite(objective["value"])
+                        or not isinstance(objective_value, (int, float))
+                        or not math.isfinite(objective_value)
+                        or not quantities_valid
+                        or not level_constraints_pass
                     ):
                         refinement_levels.append(
                             {
@@ -1312,7 +1382,10 @@ class Engine:
                         {
                             "size_mm": size,
                             "status": "succeeded",
-                            "drag_coefficient": float(objective["value"]),
+                            "objective_quantity": arguments.objective.quantity,
+                            "objective_value": float(objective_value),
+                            "response_quantities": level_quantities,
+                            "constraints_satisfied": level_constraints_pass,
                             "convergence": flow["convergence"],
                             "conservation": flow.get("conservation", {}),
                             "mesh_quality": level["mesh_quality"],
@@ -1325,18 +1398,29 @@ class Engine:
                         final_run_directory = level_directory
                 report["mesh_refinement"]["levels"] = refinement_levels
                 confirmed_values: list[float] = [
-                    float(level["drag_coefficient"])
+                    float(level["objective_value"])
                     for level in refinement_levels
                     if level.get("status") == "succeeded"
                 ]
                 if len(confirmed_values) == len(mesh_sizes):
-                    relative_changes = [
-                        abs(fine - coarse) / max(abs(fine), abs(coarse), 1e-12)
-                        for coarse, fine in zip(
-                            confirmed_values, confirmed_values[1:], strict=False
-                        )
-                    ]
-                    proposed_value = float(proposed["quantities"]["DRAG"]["value"])
+                    values_by_quantity = {
+                        quantity: [
+                            float(level["response_quantities"][quantity]["value"])
+                            for level in refinement_levels
+                        ]
+                        for quantity in response_names
+                    }
+                    changes_by_quantity = {
+                        quantity: [
+                            abs(fine - coarse) / max(abs(fine), abs(coarse), 1e-12)
+                            for coarse, fine in zip(values, values[1:], strict=False)
+                        ]
+                        for quantity, values in values_by_quantity.items()
+                    }
+                    relative_changes = changes_by_quantity[arguments.objective.quantity]
+                    proposed_value = float(
+                        proposed["quantities"][arguments.objective.quantity]["value"]
+                    )
                     confirmation_change = abs(confirmed_values[-1] - proposed_value) / max(
                         abs(confirmed_values[-1]), abs(proposed_value), 1e-12
                     )
@@ -1344,23 +1428,29 @@ class Engine:
                         "pass"
                         if all(
                             change <= arguments.mesh_refinement_relative_tolerance
-                            for change in relative_changes
+                            for changes in changes_by_quantity.values()
+                            for change in changes
                         )
+                        and constraints_pass_all_meshes
                         else "fail"
                     )
                     stable = confirmation_change <= arguments.mesh_refinement_relative_tolerance
                     report["mesh_refinement"].update(
                         relative_changes=relative_changes,
+                        relative_changes_by_quantity=changes_by_quantity,
                         relative_tolerance=arguments.mesh_refinement_relative_tolerance,
                         adequacy=mesh_adequacy,
                     )
                     confirmation = {
                         **proposed,
                         "parameters": proposed["parameters"],
-                        "drag_coefficient_by_mesh": confirmed_values,
+                        "objective_quantity": arguments.objective.quantity,
+                        "objective_value_by_mesh": confirmed_values,
                         "objective_stable": stable,
                         "mesh_adequacy": mesh_adequacy,
                     }
+                    if arguments.objective.quantity == "DRAG":
+                        confirmation["drag_coefficient_by_mesh"] = confirmed_values
                     report["confirmation"] = confirmation
                     if mesh_adequacy == "pass" and stable and final_run_directory is not None:
                         report["selected_candidate"] = proposed["parameters"]
@@ -1371,23 +1461,27 @@ class Engine:
                         report["optimization_status"] = "candidate_confirmation_failed"
                     best_run = candidate_runs.get(proposed["candidate"])
                     if best_run is not None:
-                        for filename in (
-                            "analysis.cfg",
-                            "adjoint.cfg",
-                            "adjoint.log",
-                            "ffd_deform.cfg",
-                            "ffd_deform.log",
-                            "ffd_setup.cfg",
-                            "ffd_setup.log",
-                            "of_grad",
-                            "projection.cfg",
-                            "projection.log",
-                            "runtime.json",
-                            "solver.log",
-                        ):
-                            source = best_run / filename
-                            if source.is_file():
-                                destination = output_directory / f"selected_{filename}"
+                        for source in best_run.iterdir():
+                            if source.is_file() and source.name.startswith(
+                                (
+                                    "analysis.cfg",
+                                    "adjoint_",
+                                    "ffd_deform.",
+                                    "ffd_setup.",
+                                    "of_grad",
+                                    "projection_",
+                                    "runtime.json",
+                                    "solver.log",
+                                    "history_adjoint_",
+                                    "solution_adj_",
+                                )
+                            ):
+                                destination_name = (
+                                    "selected_of_grad"
+                                    if source.name == "of_grad_cd"
+                                    else f"selected_{source.name}"
+                                )
+                                destination = output_directory / destination_name
                                 shutil.copyfile(source, destination)
                                 report.setdefault("gradient_evidence_files", []).append(
                                     destination.name
@@ -1403,6 +1497,7 @@ class Engine:
                             ("ffd_deform.cfg", "confirmation_ffd_deform.cfg"),
                             ("ffd_setup.log", "confirmation_ffd_setup.log"),
                             ("ffd_deform.log", "confirmation_ffd_deform.log"),
+                            ("optimized_surface.stl", "optimized_surface.stl"),
                             ("report.json", "confirmation_worker_report.json"),
                         ):
                             source = final_run_directory / filename
@@ -1410,6 +1505,40 @@ class Engine:
                                 shutil.copyfile(source, output_directory / output_name)
                 else:
                     report["optimization_status"] = "candidate_confirmation_failed"
+
+            optimized_surface = output_directory / "optimized_surface.stl"
+            if report.get("best_candidate_confirmed") and optimized_surface.is_file():
+                try:
+                    shape_step = output_directory / "optimized_shape.step"
+                    shape_preview = output_directory / "optimized_shape_preview.stl"
+                    shape_measurements = create_solid(
+                        "cad_mesh_to_step",
+                        {"source_stl_path": str(optimized_surface)},
+                        shape_step,
+                        shape_preview,
+                    )
+                    report["shape_transfer"] = {
+                        "status": "succeeded",
+                        "representation": "faceted_step_brep",
+                        "source": "confirmed deformed SU2 fluid-domain boundary",
+                        "solid_count": shape_measurements["solid_count"],
+                        "volume_mm3": shape_measurements["volume_mm3"],
+                        "bounds_mm": shape_measurements["bounds_mm"],
+                        "editable_faces": "triangulated; no parametric feature history",
+                        "file": "optimized_shape.step",
+                    }
+                except (OccBackendFailure, InvalidGeometry, EmptyResult) as exc:
+                    report["shape_transfer"] = {
+                        "status": "failed",
+                        "representation": "faceted_step_brep",
+                        "reason": str(exc),
+                    }
+            elif report.get("best_candidate_confirmed"):
+                report["shape_transfer"] = {
+                    "status": "failed",
+                    "representation": "faceted_step_brep",
+                    "reason": "The confirmed SU2 run produced no deformed surface mesh",
+                }
 
             report_path = output_directory / "optimization_report.json"
             report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -1438,6 +1567,18 @@ class Engine:
                     "application/x-su2",
                 ),
                 "optimized_flow.vtu": ("optimized_flow_artifact_id", "application/vnd.vtk.vtu"),
+                "optimized_surface.stl": (
+                    "optimized_surface_artifact_id",
+                    "model/stl",
+                ),
+                "optimized_shape.step": (
+                    "optimized_shape_step_artifact_id",
+                    "application/step",
+                ),
+                "optimized_shape_preview.stl": (
+                    "optimized_shape_preview_artifact_id",
+                    "model/stl",
+                ),
                 "confirmation_solver.log": ("confirmation_log_artifact_id", "text/plain"),
                 "confirmation_analysis.cfg": ("confirmation_input_artifact_id", "text/plain"),
                 "confirmation_ffd_setup.cfg": ("confirmation_ffd_setup_artifact_id", "text/plain"),
@@ -1470,6 +1611,18 @@ class Engine:
                 "selected_runtime.json": ("adjoint_runtime_artifact_id", "application/json"),
                 "selected_solver.log": ("adjoint_flow_log_artifact_id", "text/plain"),
             }
+            for evidence_name in report.get("gradient_evidence_files", []):
+                evidence_path = Path(evidence_name)
+                if (output_directory / evidence_name).is_file():
+                    media_type = {
+                        ".cfg": "text/plain",
+                        ".log": "text/plain",
+                        ".json": "application/json",
+                    }.get(evidence_path.suffix, "application/octet-stream")
+                    artifact_files[evidence_name] = (
+                        evidence_path.stem + "_artifact_id",
+                        media_type,
+                    )
             for filename, (label, media_type) in artifact_files.items():
                 path = output_directory / filename
                 if path.is_file():
@@ -1503,6 +1656,179 @@ class Engine:
         finally:
             shutil.rmtree(output_directory, ignore_errors=True)
 
+    def _run_topology_optimization(
+        self,
+        request: AnalysisRequest,
+        arguments: TopologyArguments,
+        *,
+        cancelled: Any,
+        job: tuple[str, str],
+    ) -> dict[str, Any]:
+        """Run pyMOTO SIMP, then sew its threshold surface into a faceted STEP B-Rep."""
+        operation = request.operation
+        payload = request.model_dump(mode="json")
+        payload["operation"]["arguments"] = arguments.model_dump(mode="json")
+        digest = self._fingerprint({"action": "optimization.topology", **payload})
+        key = "optimization:" + request.idempotency_key
+        with self._connect() as connection:
+            prior = self._prior(connection, request.workspace_id, key, digest)
+            if prior is not None:
+                return prior
+
+        document = self.revision(request.workspace_id, request.source_revision)["document"]
+        selected_object = next(
+            (item for item in document["objects"] if item["id"] == arguments.object_id), None
+        )
+        if selected_object is None:
+            raise EngineError("not_found", "Topology object must exist in the pinned revision")
+        if selected_object["representation"] != "opencascade_brep":
+            raise EngineError(
+                "unsupported_representation", "Topology optimization requires authoritative CAD"
+            )
+        try:
+            analysis_arguments = StructuralArguments.model_validate(arguments.analysis.arguments)
+        except ValidationError as exc:
+            raise EngineError("invalid_input", str(exc), operation.id) from exc
+        if analysis_arguments.object_id != arguments.object_id:
+            raise EngineError("invalid_input", "Analysis and optimization object_id must match")
+
+        output_directory = Path(tempfile.mkdtemp(prefix="ugde-topology-optimization-"))
+        try:
+            if cancelled is not None and cancelled():
+                raise EngineError(
+                    "job_cancelled", "Topology optimization job cancelled", operation.id
+                )
+            source_step = output_directory / "source.step"
+            source_stl = output_directory / "source_mesh.stl"
+            shutil.copyfile(
+                self.artifact(request.workspace_id, selected_object["native_artifact_id"]),
+                source_step,
+            )
+            source_mesh_measurements = create_solid(
+                "cad_tessellate",
+                {
+                    "source_step_path": str(source_step),
+                    "linear_deflection": max(0.005, min(arguments.voxel_size_mm / 20, 0.05)),
+                    "angular_deflection": 0.2,
+                },
+                output_directory / "tessellated_source.step",
+                source_stl,
+            )
+            if source_mesh_measurements["solid_count"] != 1:
+                raise EngineError(
+                    "unsupported_representation",
+                    "Topology optimization requires exactly one source CAD solid",
+                    operation.id,
+                )
+            metrics = topology_adapter.run(
+                source_stl,
+                analysis_arguments,
+                arguments,
+                output_directory,
+                cancelled=cancelled,
+            )
+            if cancelled is not None and cancelled():
+                raise EngineError(
+                    "job_cancelled", "Topology optimization job cancelled", operation.id
+                )
+            shape_step = output_directory / "optimized_topology.step"
+            shape_preview = output_directory / "optimized_topology_preview.stl"
+            shape_measurements = create_solid(
+                "cad_mesh_to_step",
+                {"source_stl_path": str(output_directory / "topology_surface.stl")},
+                shape_step,
+                shape_preview,
+            )
+            metrics["shape_transfer"] = {
+                "status": "succeeded",
+                "representation": "faceted_step_brep",
+                "solid_count": shape_measurements["solid_count"],
+                "volume_mm3": shape_measurements["volume_mm3"],
+                "bounds_mm": shape_measurements["bounds_mm"],
+                "editable_faces": "triangulated; no parametric feature history",
+                "file": shape_step.name,
+            }
+            metrics["optimization_status"] = (
+                "converged" if metrics["converged"] else "iteration_limit_reached"
+            )
+            report_path = output_directory / "optimization_report.json"
+            report_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+            files = [
+                (path.relative_to(output_directory).as_posix(), path, "topology_input_or_evidence")
+                for path in sorted(output_directory.rglob("*"))
+                if path.is_file()
+            ]
+            try:
+                _, package = build_package(
+                    output_directory,
+                    {
+                        "source_revision": request.source_revision,
+                        "object_id": arguments.object_id,
+                        "source_artifact_id": selected_object["native_artifact_id"],
+                        "arguments": arguments.model_dump(mode="json"),
+                        "measurements": metrics,
+                        "scope": "voxel SIMP optimization evidence and faceted CAD transfer",
+                    },
+                    document,
+                    files,
+                )
+            except ValueError as exc:
+                raise EngineError("resource_limit", str(exc), operation.id) from exc
+            except OSError as exc:
+                raise EngineError(
+                    "backend_failure",
+                    "Could not package topology optimization evidence",
+                    operation.id,
+                ) from exc
+            result = {
+                "status": "succeeded",
+                "execution_id": self._id("exec"),
+                "workspace_id": request.workspace_id,
+                "source_revision": request.source_revision,
+                "outputs": {
+                    operation.id: {
+                        "measurements": metrics,
+                        "object_id": arguments.object_id,
+                        "source_artifact_id": selected_object["native_artifact_id"],
+                    }
+                },
+            }
+            artifacts = [
+                ("report_artifact_id", report_path, "application/json"),
+                ("package_artifact_id", package, "application/zip"),
+                (
+                    "density_field_artifact_id",
+                    output_directory / "topology_density.vti",
+                    "application/vnd.vtk.vti",
+                ),
+                ("optimized_shape_step_artifact_id", shape_step, "application/step"),
+                ("optimized_shape_preview_artifact_id", shape_preview, "model/stl"),
+            ]
+            if sum(path.stat().st_size for _, path, _ in artifacts) > 256 * 1024 * 1024:
+                raise EngineError(
+                    "resource_limit", "Topology evidence exceeds 256 MiB", operation.id
+                )
+            return self._commit_evidence(
+                request.workspace_id,
+                request.source_revision,
+                key,
+                digest,
+                operation.id,
+                result,
+                artifacts,
+                job=job,
+            )
+        except topology_adapter.TopologyCancelled as exc:
+            raise EngineError("job_cancelled", str(exc), operation.id) from exc
+        except topology_adapter.TopologyFailure as exc:
+            raise EngineError("backend_failure", str(exc), operation.id) from exc
+        except (OccBackendFailure, InvalidGeometry, EmptyResult) as exc:
+            raise EngineError("backend_failure", str(exc), operation.id) from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise EngineError("backend_failure", str(exc), operation.id) from exc
+        finally:
+            shutil.rmtree(output_directory, ignore_errors=True)
+
     def analyze(
         self,
         request: AnalysisRequest,
@@ -1528,6 +1854,35 @@ class Engine:
                 return JobStore(self.database).stopped(request.workspace_id, _job[0], _job[1])
 
             cancelled = cancellation_requested
+        if operation.name == "optimization.topology":
+            if _job is None:
+                raise EngineError(
+                    "invalid_input",
+                    "Topology optimization must run through the queued job interface",
+                )
+            parsed_topology = cast(
+                TopologyArguments, definition.input_model.model_validate(arguments)
+            )
+            analysis_definition = OPERATIONS[(parsed_topology.analysis.name, 1)]
+            try:
+                normalized_analysis = analysis_definition.input_model.model_validate(
+                    parsed_topology.analysis.arguments
+                ).model_dump(mode="json")
+            except ValidationError as exc:
+                raise EngineError("invalid_input", str(exc), operation.id) from exc
+            parsed_topology = parsed_topology.model_copy(
+                update={
+                    "analysis": parsed_topology.analysis.model_copy(
+                        update={"arguments": normalized_analysis}
+                    )
+                }
+            )
+            try:
+                return self._run_topology_optimization(
+                    request, parsed_topology, cancelled=cancelled, job=_job
+                )
+            except optimization_adapter.OptimizationCancelled as exc:
+                raise EngineError("job_cancelled", str(exc), operation.id) from exc
         if operation.name == "optimization.adjoint":
             if _job is None:
                 raise EngineError(
