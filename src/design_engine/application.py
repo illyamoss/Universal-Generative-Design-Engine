@@ -50,9 +50,9 @@ from design_engine.assembly_contracts import ConfigureAssemblyArguments, DefineA
 from design_engine.batches import BatchInputError, preflight, resolve_results
 from design_engine.comparison import compare_documents
 from design_engine.contracts import (
-    MAX_PARAMETRIC_OPERATIONS,
     MAX_WORKSPACE_OBJECTS,
     MAX_WORKSPACE_POINTERS,
+    PARAMETRIC_REBUILD_TIMEOUT_SECONDS,
     BoxArguments,
     CadBooleanArguments,
     CadBoxArguments,
@@ -3043,18 +3043,6 @@ class Engine:
                 dependencies,
                 created_object_id,
             )
-        if document.get("rebuild_base_revision") is not None:
-            base = self.revision(request.workspace_id, document["rebuild_base_revision"])[
-                "document"
-            ]
-            suffix = document["operations"][len(base["operations"]) :]
-            if (
-                sum(item["name"] != "document.set_parameter" for item in suffix)
-                >= MAX_PARAMETRIC_OPERATIONS
-            ):
-                raise EngineError(
-                    "resource_limit", "Parametric history supports at most 32 modeling operations"
-                )
         creates_object = operation.name not in {
             "document.set_width",
             "geometry.cad_translate",
@@ -3467,20 +3455,6 @@ class Engine:
                 definition = DefineAssemblyArguments.model_validate(values)
         except ValidationError as exc:
             raise EngineError("invalid_input", str(exc), operation.id) from exc
-        if document.get("rebuild_base_revision") is not None:
-            base = self.revision(request.workspace_id, document["rebuild_base_revision"])[
-                "document"
-            ]
-            if (
-                sum(
-                    item["name"] != "document.set_parameter"
-                    for item in document["operations"][len(base["operations"]) :]
-                )
-                >= MAX_PARAMETRIC_OPERATIONS
-            ):
-                raise EngineError(
-                    "resource_limit", "Parametric history supports at most 32 modeling operations"
-                )
         shared_definitions = {
             item.get("definition_id") for item in objects.values() if item.get("definition_id")
         }
@@ -3698,18 +3672,6 @@ class Engine:
         objects: list[dict[str, Any]] = document["objects"]
         name = operation.name
         arguments = operation.arguments
-        if document.get("rebuild_base_revision") is not None:
-            base = self.revision(request.workspace_id, document["rebuild_base_revision"])[
-                "document"
-            ]
-            suffix = document["operations"][len(base["operations"]) :]
-            if (
-                sum(item["name"] != "document.set_parameter" for item in suffix)
-                >= MAX_PARAMETRIC_OPERATIONS
-            ):
-                raise EngineError(
-                    "resource_limit", "Parametric history supports at most 32 modeling operations"
-                )
         target: dict[str, Any] | None = None
         consumed_id: str | None = None
         output_representation: str
@@ -4319,10 +4281,7 @@ class Engine:
             base = self.revision(request.workspace_id, base_id)["document"]
             history = document["operations"][len(base["operations"]) :]
             modeling = [item for item in history if item["name"] != "document.set_parameter"]
-            if len(modeling) > MAX_PARAMETRIC_OPERATIONS:
-                raise EngineError(
-                    "resource_limit", "Parametric history exceeds 32 modeling operations"
-                )
+            deadline = time.monotonic() + PARAMETRIC_REBUILD_TIMEOUT_SECONDS
             with tempfile.TemporaryDirectory(prefix="ugde-rebuild-") as temporary:
                 staged, old_artifacts = self._staged_copy(Path(temporary))
                 seed_id = self._id("rev")
@@ -4350,6 +4309,10 @@ class Engine:
                     )
                 revision = seed_id
                 for record in modeling:
+                    if time.monotonic() >= deadline:
+                        raise EngineError(
+                            "resource_limit", "Parametric rebuild exceeded 300 seconds"
+                        )
                     replay = ExecuteRequest.model_validate(
                         {
                             "workspace_id": request.workspace_id,
@@ -4369,6 +4332,10 @@ class Engine:
                         }
                     )
                     result = staged._execute(replay, created_object_id=record["object_id"])
+                    if time.monotonic() >= deadline:
+                        raise EngineError(
+                            "resource_limit", "Parametric rebuild exceeded 300 seconds"
+                        )
                     revision = result["result_revision"]
                     rebuilt.append(record["id"])
                 rebuilt_document = staged.revision(request.workspace_id, revision)["document"]
@@ -4487,15 +4454,6 @@ class Engine:
                 if public is None:
                     base_id = request.source_revision
                     new_document["rebuild_base_revision"] = base_id
-                base = self.revision(request.workspace_id, base_id)["document"]
-                suffix = new_document["operations"][len(base["operations"]) :]
-                if (
-                    sum(item["name"] != "document.set_parameter" for item in suffix)
-                    > MAX_PARAMETRIC_OPERATIONS
-                ):
-                    raise EngineError(
-                        "resource_limit", "Parametric history exceeds 32 modeling operations"
-                    )
             published = self._import_artifacts(staged, request.workspace_id, known)
             result = {
                 "status": "succeeded",

@@ -5,7 +5,9 @@ import json
 import math
 import sys
 
+from OCC.Core.Bnd import Bnd_Box
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Common
+from OCC.Core.BRepBndLib import brepbndlib
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCC.Core.BRepExtrema import BRepExtrema_DistShapeShape
 from OCC.Core.BRepGProp import brepgprop
@@ -79,6 +81,11 @@ def interfere(target: object, tool: object) -> tuple[float, float]:
     distance.Perform()
     if not distance.IsDone() or distance.NbSolution() == 0:
         raise RuntimeError("OpenCASCADE motion distance query failed")
+    distance_mm = distance.Value()
+    if not math.isfinite(distance_mm):
+        raise RuntimeError("OpenCASCADE returned invalid motion distance")
+    if distance_mm > DISTANCE_TOLERANCE_MM:
+        return distance_mm, 0.0
     common = BRepAlgoAPI_Common(target, tool)
     if not common.IsDone():
         raise RuntimeError("OpenCASCADE motion intersection query failed")
@@ -86,8 +93,13 @@ def interfere(target: object, tool: object) -> tuple[float, float]:
     brepgprop.VolumeProperties(common.Shape(), properties)
     volume_mm3 = properties.Mass()
     distance_mm = distance.Value()
-    if not math.isfinite(volume_mm3) or not math.isfinite(distance_mm) or volume_mm3 < 0:
+    if (
+        not math.isfinite(volume_mm3)
+        or not math.isfinite(distance_mm)
+        or volume_mm3 < -VOLUME_TOLERANCE_MM3
+    ):
         raise RuntimeError("OpenCASCADE returned invalid motion-interference evidence")
+    volume_mm3 = max(0.0, volume_mm3)
     return (0.0 if volume_mm3 > VOLUME_TOLERANCE_MM3 else distance_mm, volume_mm3)
 
 
@@ -105,14 +117,30 @@ def motion_interference(arguments: dict) -> dict:
         for pair in itertools.combinations(parts, 2)
     }
     checked = 0
+    bounded_rejections = 0
     for sample in arguments["samples"]:
         sample_shapes = {
             identity: transformed(parts[identity], sample["poses_mm"][identity])
             for identity in parts
         }
+        boxes = {}
+        for identity, shape in sample_shapes.items():
+            box = Bnd_Box()
+            brepbndlib.AddOptimal(shape, box, False, False)
+            boxes[identity] = box
         for pair, evidence in pair_results.items():
-            distance_mm, volume_mm3 = interfere(sample_shapes[pair[0]], sample_shapes[pair[1]])
             checked += 1
+            bound = boxes[pair[0]].Distance(boxes[pair[1]])
+            if (
+                bound > evidence["minimum_distance_mm"]
+                and bound > arguments["minimum_clearance_mm"] + DISTANCE_TOLERANCE_MM
+            ):
+                # Native bounding boxes prove both no overlap and no improvement
+                # of the already measured trajectory minimum. Never skip an
+                # initial pair or an uncertain/touching configuration.
+                bounded_rejections += 1
+                continue
+            distance_mm, volume_mm3 = interfere(sample_shapes[pair[0]], sample_shapes[pair[1]])
             evidence["minimum_distance_mm"] = min(evidence["minimum_distance_mm"], distance_mm)
             evidence["maximum_intersection_volume_mm3"] = max(
                 evidence["maximum_intersection_volume_mm3"], volume_mm3
@@ -128,7 +156,7 @@ def motion_interference(arguments: dict) -> dict:
     return {
         "backend": "opencascade",
         "version": opencascade_version(),
-        "method": "exact B-Rep minimum distance and Boolean intersection",
+        "method": "native B-Rep bounds pruning; exact minimum distance and Boolean intersection where required",
         "status": "pass"
         if all(item["status"] == "pass" for item in pair_results.values())
         else "fail",
@@ -142,6 +170,7 @@ def motion_interference(arguments: dict) -> dict:
             for item in pair_results.values()
         ],
         "checked_pair_samples": checked,
+        "native_bounds_rejections": bounded_rejections,
         "sample_count": len(arguments["samples"]),
         "checked_times_s": [sample["time_s"] for sample in arguments["samples"]],
         "coverage": "exact B-Rep clearance at every reported time sample",

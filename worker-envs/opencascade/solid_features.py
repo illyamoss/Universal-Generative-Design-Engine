@@ -221,7 +221,13 @@ def sweep(parameters, profile_face):
     frame = gp_Ax2(location, normal, x_direction)
     placement = gp_Trsf()
     placement.SetDisplacement(gp_Ax3(), gp_Ax3(frame))
-    wire = breptools.OuterWire(profile_face(parameters["profile"]))
+    if parameters.get("profile_radius") is not None:
+        from OCC.Core.gp import gp_Circ
+
+        edge = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(), parameters["profile_radius"])).Edge()
+        wire = BRepBuilderAPI_MakeWire(edge).Wire()
+    else:
+        wire = breptools.OuterWire(profile_face(parameters["profile"]))
     placed = topods.Wire(BRepBuilderAPI_Transform(wire, placement, True).Shape())
     pipe = BRepOffsetAPI_MakePipeShell(spine)
     pipe.SetMode(parameters["trihedron"] == "frenet")

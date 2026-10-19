@@ -71,8 +71,9 @@ Known qualification boundaries include:
   in the documented steady laminar FFD path. Other implemented coefficient paths need their
   own derivative qualification. The topology-optimized STEP is faceted and needs independent
   structural and manufacturing assessment.
-- Manufacturing checks currently cover a defined FDM profile. Unqualified wall-thickness and
-  CNC tool-access checks report `not_evaluated` rather than implying a pass.
+- Manufacturing profiles include additive geometry checks, sampled minimum-wall evaluation,
+  and CNC end/flank cutter-access screening. Reports expose coverage; these checks do not
+  generate CAM toolpaths or certify a complete manufacturing process.
 - Composite, contact, nonlinear, dynamic, and coupled-thermal options use native solver
   models, but adequacy remains specific to the requested materials, loads, mesh, and evidence.
 
@@ -109,6 +110,26 @@ viewer, MCP, and API documentation URLs. It checks dependencies and ports before
 if either service exits, it stops the other. It never terminates an existing server or
 automatically installs dependencies. Native solvers and queued-analysis services retain
 their separate setup described below.
+
+To also run physics and queued optimization with the provisioned solver image:
+
+```sh
+./start.sh --analysis
+```
+
+This prepares the pinned local Redis service and starts the analysis worker. If the API
+and viewer are already running, use `./start.sh --workers` in another terminal instead.
+Docker Desktop/service must be running and the solver image must already be built.
+Redis remains running after exit to preserve queue state. Check actual readiness through
+MCP `engine_get_runtime_status`, HTTP `/api/runtime`, or:
+
+```sh
+.venv/bin/python -m design_engine.adapters.runtime
+```
+
+Docker discovery also covers standard macOS installation paths for desktop hosts with a
+restricted PATH; `UGDE_DOCKER` explicitly selects a CLI. Qualification and runtime readiness
+are separate findings.
 
 If the default ports are occupied, stop the existing servers or choose another pair:
 

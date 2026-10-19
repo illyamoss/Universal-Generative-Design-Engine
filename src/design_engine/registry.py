@@ -35,9 +35,9 @@ from design_engine.cad_contracts import (
 from design_engine.contracts import (
     MAX_BATCH_OPERATIONS,
     MAX_DESIGN_PARAMETERS,
-    MAX_PARAMETRIC_OPERATIONS,
     MAX_WORKSPACE_OBJECTS,
     MAX_WORKSPACE_POINTERS,
+    PARAMETRIC_REBUILD_TIMEOUT_SECONDS,
     BoxArguments,
     CadBooleanArguments,
     CadBoxArguments,
@@ -332,7 +332,8 @@ class OperationDefinition:
                 "batch_operations": MAX_BATCH_OPERATIONS,
                 "workspace_pointers": MAX_WORKSPACE_POINTERS,
                 "named_parameters": MAX_DESIGN_PARAMETERS,
-                "parametric_modeling_operations": MAX_PARAMETRIC_OPERATIONS,
+                "parametric_modeling_operations": None,
+                "parametric_rebuild_timeout_seconds": PARAMETRIC_REBUILD_TIMEOUT_SECONDS,
             },
             "object_metadata_schema": ObjectMetadata.model_json_schema(),
             "input_schema": self.input_model.model_json_schema()

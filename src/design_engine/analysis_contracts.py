@@ -108,6 +108,8 @@ class BoundaryRegion(StrictModel):
     axis: Literal["x", "y", "z"]
     coordinate_mm: Finite
     tolerance_mm: float = Field(default=0.001, gt=0, allow_inf_nan=False)
+    center_mm: tuple[Finite, Finite, Finite] | None = None
+    center_tolerance_mm: float = Field(default=0.01, gt=0, allow_inf_nan=False)
     expected_faces: int = Field(
         default=1,
         ge=0,
@@ -609,6 +611,8 @@ class FluidBoundary(StrictModel):
     normal: tuple[Finite, Finite, Finite] | None = None
     point_mm: tuple[Finite, Finite, Finite] | None = None
     tolerance_mm: float = Field(default=0.001, gt=0, allow_inf_nan=False)
+    center_mm: tuple[Finite, Finite, Finite] | None = None
+    center_tolerance_mm: float = Field(default=0.01, gt=0, allow_inf_nan=False)
     expected_faces: int = Field(
         default=1,
         ge=0,

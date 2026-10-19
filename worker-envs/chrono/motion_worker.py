@@ -122,9 +122,14 @@ def apply_limits(link: Any, joint: dict[str, Any]) -> None:
     if joint["kind"] == "fixed" or joint.get("lower") is None:
         return
     if joint["kind"] == "revolute":
+        # Chrono lock limits use sin(angle/2), not a multi-turn angular coordinate.
+        # An interval covering the whole circle has no physical angular stop.
+        if joint["upper"] - joint["lower"] >= 360:
+            return
+        center = (joint["lower"] + joint["upper"]) / 2
         lower, upper = (
-            math.radians(joint["lower"] - joint["position"]),
-            math.radians(joint["upper"] - joint["position"]),
+            math.radians(joint["lower"] - center),
+            math.radians(joint["upper"] - center),
         )
         limit = link.LimitRz()
     elif joint["kind"] == "slider":
@@ -152,6 +157,14 @@ def apply_limits(link: Any, joint: dict[str, Any]) -> None:
     limit.SetActive(True)
 
 
+def has_unilateral_limits(joint: dict[str, Any]) -> bool:
+    return (
+        joint["kind"] != "fixed"
+        and joint.get("lower") is not None
+        and not (joint["kind"] == "revolute" and joint["upper"] - joint["lower"] >= 360)
+    )
+
+
 def current_runtime_version() -> str:
     metadata = next(Path(sys.prefix, "conda-meta").glob("pychrono-*.json"), None)
     if metadata is None:
@@ -173,7 +186,14 @@ def simulate(arguments: dict[str, Any]) -> dict[str, Any]:
     system = chrono.ChSystemNSC()
     system.SetGravitationalAcceleration(vector(arguments["gravity_m_s2"]))
     system.SetTimestepperType(chrono.ChTimestepper.Type_EULER_IMPLICIT_PROJECTED)
-    solver = chrono.ChSolverSparseQR()
+    joints = [*definition["joints"], *definition.get("closure_joints", [])]
+    # SparseQR solves bilateral equations only. Joint stops are inequalities and
+    # require Chrono's variational-inequality solver, not equality constraints.
+    limited = any(has_unilateral_limits(joint) for joint in joints)
+    solver = chrono.ChSolverBB() if limited else chrono.ChSolverSparseQR()
+    if limited:
+        solver.SetMaxIterations(2000)
+        solver.SetTolerance(1e-12)
     if hasattr(solver, "SetVerbose"):
         solver.SetVerbose(False)
     system.SetSolver(solver)
@@ -212,7 +232,6 @@ def simulate(arguments: dict[str, Any]) -> dict[str, Any]:
 
     drives = {item["joint_id"]: item for item in arguments["drives"]}
     links: dict[str, Any] = {}
-    joints = [*definition["joints"], *definition.get("closure_joints", [])]
     for joint in joints:
         drive = drives.get(joint["id"])
         if drive is not None:
@@ -236,8 +255,8 @@ def simulate(arguments: dict[str, Any]) -> dict[str, Any]:
                 else chrono.ChLinkMotorLinearSpeed()
             )
             link.Initialize(
-                bodies[joint["parent_id"]],
                 bodies[joint["child_id"]],
+                bodies[joint["parent_id"]],
                 world_frame(placement["joint_frames"][joint["id"]]),
             )
             link.SetSpeedFunction(chrono.ChFunctionConst(drive["speed"]))
@@ -249,11 +268,19 @@ def simulate(arguments: dict[str, Any]) -> dict[str, Any]:
                 "ball": chrono.ChLinkLockSpherical,
             }[joint["kind"]]
             link = link_type()
-            link.Initialize(
-                bodies[joint["parent_id"]],
-                bodies[joint["child_id"]],
-                world_frame(placement["joint_frames"][joint["id"]]),
-            )
+            frame = world_frame(placement["joint_frames"][joint["id"]])
+            if joint["kind"] == "revolute" and has_unilateral_limits(joint):
+                # Center the finite allowed interval on the monotone quaternion
+                # half-angle branch. Preserve the starting physical coordinate
+                # by rotating only the free marker coordinate about joint Z.
+                center = (joint["lower"] + joint["upper"]) / 2
+                offset = chrono.QuatFromAngleZ(math.radians(joint["position"] - center))
+                child_frame = chrono.ChFramed(frame.GetPos(), frame.GetRot() * offset)
+                link.Initialize(
+                    bodies[joint["child_id"]], bodies[joint["parent_id"]], False, child_frame, frame
+                )
+            else:
+                link.Initialize(bodies[joint["child_id"]], bodies[joint["parent_id"]], frame)
             apply_limits(link, joint)
         system.AddLink(link)
         links[joint["id"]] = link
@@ -327,7 +354,8 @@ def simulate(arguments: dict[str, Any]) -> dict[str, Any]:
         "backend": "projectchrono",
         "version": version,
         "integrator": "EULER_IMPLICIT_PROJECTED",
-        "linear_solver": "SPARSE_QR",
+        "linear_solver": "BARZILAIBORWEIN" if limited else "SPARSE_QR",
+        "revolute_limit_convention": "periodic angle; intervals spanning at least 360 degrees have no angular stop; prescribed drive travel remains bounded",
         "unit_system": "SI (m, kg, s), Z-up",
         "duration_s": arguments["duration_s"],
         "time_step_s": arguments["time_step_s"],

@@ -5,6 +5,9 @@ publication with `mesh.generate`, `analysis.structural`, `analysis.thermal` and
 `analysis.fluid_internal`. Optional mesh-refinement studies and scoped numerical adequacy
 evidence follow [29](29-analysis-verification.md).
 
+Runtime readiness, coplanar boundary centroids and measured mesh rejection diagnostics
+follow [38](38-engineering-workflow-reliability.md).
+
 The expanded structural contract is [32 — engineering material and load completion](32-engineering-materials-completion.md). It supersedes the initial structural restrictions below only for its explicit supported routes.
 
 ## Qualified input geometry

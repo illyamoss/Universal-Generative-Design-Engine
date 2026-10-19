@@ -1,6 +1,6 @@
 # Universal Generative Design Engine
 
-Revision 0.7 · 2026-10-18 · Implementation specification; capabilities remain unverified until tested.
+Revision 0.8 · 2026-10-19 · Implementation specification; capabilities remain unverified until tested.
 
 Implementation follows [engineering standards](../engineering-standards.md); repository agents also follow [AGENTS.md](../../AGENTS.md).
 
@@ -39,6 +39,8 @@ Retain precision and freeform engineering geometry, primitives, sweeps, lofts, a
 Start with one application, isolated native worker processes, SQLite metadata, and filesystem artifacts on a single host. Redis is a broker/cache. Use Linux worker containers and pin library/build versions. Browser assets use HTTP; MCP uses the same application services through the official SDK. Add hosted access control only when deploying beyond the local user. No microservices, custom plugin framework, or generic distributed workflow platform. Imported assets must not execute embedded scripts.
 
 The project structure and scoped MCP focus contract is [37](37-project-structure-and-context.md).
+Runtime readiness, full-cycle motion and modeling corrections follow
+[engineering workflow reliability](38-engineering-workflow-reliability.md).
 
 ## 3. One design document
 

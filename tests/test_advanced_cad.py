@@ -19,6 +19,55 @@ from design_engine.application import Engine, EngineError
 from design_engine.registry import ADVANCED_CAD_MODELS
 
 
+@pytest.mark.usefixtures("occ_worker")
+def test_circular_sweep_matches_exact_quarter_torus_and_roundtrips(tmp_path: Path):
+    engine = Engine(tmp_path)
+    wid, initial = workspace(engine)
+    result = engine.execute(
+        batch(
+            wid,
+            initial,
+            "round-passage",
+            [
+                op(
+                    "passage",
+                    "geometry.cad_sweep",
+                    profile_radius=2,
+                    path=[[10, 0, 0], [math.sqrt(50), math.sqrt(50), 0], [0, 10, 0]],
+                    curve="arc",
+                    profile_x=[0, 0, 1],
+                    trihedron="frenet",
+                    transition="round",
+                    unit="mm",
+                )
+            ],
+        )
+    )
+    inspect_output(
+        engine, wid, result, "passage", 20 * math.pi**2, [[0, 0, -2], [12, 12, 2]], mesh_error=0.01
+    )
+
+
+@pytest.mark.parametrize(
+    "profiles", [{}, {"profile_radius": 2, "profile": [[0, 0], [1, 0], [0, 1]]}]
+)
+def test_sweep_requires_one_explicit_profile_kind(profiles):
+    from design_engine.cad_contracts import CadSweepArguments
+
+    with pytest.raises(ValueError, match="exactly one"):
+        CadSweepArguments.model_validate(
+            {
+                **profiles,
+                "path": [[0, 0, 0], [0, 0, 10]],
+                "curve": "polyline",
+                "profile_x": [1, 0, 0],
+                "trihedron": "frenet",
+                "transition": "round",
+                "unit": "mm",
+            }
+        )
+
+
 def query(center: list[float] | None, count: int = 1) -> list[dict[str, Any]]:
     return [{"center": center, "expected_count": count, "unit": "mm"}]
 

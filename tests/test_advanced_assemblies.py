@@ -10,9 +10,138 @@ from fastapi.testclient import TestClient
 from mcp.types import LATEST_PROTOCOL_VERSION
 from test_mesh_fields import execute, start
 
+from design_engine.adapters import assembly as assembly_adapter
 from design_engine.api.server import build_app
 from design_engine.application import Engine, EngineError
+from design_engine.assembly_contracts import DefineAssemblyArguments
 from design_engine.inspection_contracts import InspectRequest
+
+
+@pytest.mark.usefixtures("native_motion_workers")
+def test_grashof_four_bar_completes_positive_full_turn_with_wide_limits():
+    """Reproduce the failed 80/25/70/60 mechanism, not a tiny-angle surrogate."""
+    ground, crank, coupler, rocker = ids = ["ground", "crank", "coupler", "rocker"]
+    # Intersect circles centered at B=(25,0) and D=(80,0).
+    local_x = (70**2 - 60**2 + 55**2) / (2 * 55)
+    x, y = 25 + local_x, math.sqrt(70**2 - local_x**2)
+    coupler_angle = math.degrees(math.atan2(y, x - 25))
+    rocker_angle = math.degrees(math.atan2(y, x - 80))
+    definition = DefineAssemblyArguments.model_validate(
+        {
+            "root_id": ground,
+            "unit": "mm",
+            "parts": [
+                {
+                    "object_id": ground,
+                    "frames": [
+                        {"name": "A", "origin": [0, 0, 0]},
+                        {"name": "D", "origin": [80, 0, 0]},
+                    ],
+                },
+                {
+                    "object_id": crank,
+                    "frames": [
+                        {"name": "A", "origin": [0, 0, 0]},
+                        {"name": "B", "origin": [25, 0, 0]},
+                    ],
+                },
+                {
+                    "object_id": coupler,
+                    "frames": [
+                        {"name": "B", "origin": [0, 0, 0]},
+                        {"name": "C", "origin": [70, 0, 0]},
+                    ],
+                },
+                {
+                    "object_id": rocker,
+                    "frames": [
+                        {"name": "D", "origin": [0, 0, 0]},
+                        {"name": "C", "origin": [60, 0, 0]},
+                    ],
+                },
+            ],
+            "joints": [
+                {
+                    "id": "input",
+                    "parent_id": ground,
+                    "child_id": crank,
+                    "parent_frame": "A",
+                    "child_frame": "A",
+                    "kind": "revolute",
+                    "position": 0,
+                    "lower": -360,
+                    "upper": 360,
+                    "unit": "deg",
+                },
+                {
+                    "id": "coupler",
+                    "parent_id": crank,
+                    "child_id": coupler,
+                    "parent_frame": "B",
+                    "child_frame": "B",
+                    "kind": "revolute",
+                    "position": coupler_angle,
+                    "lower": -360,
+                    "upper": 360,
+                    "unit": "deg",
+                },
+                {
+                    "id": "rocker",
+                    "parent_id": ground,
+                    "child_id": rocker,
+                    "parent_frame": "D",
+                    "child_frame": "D",
+                    "kind": "revolute",
+                    "position": rocker_angle,
+                    "lower": -360,
+                    "upper": 360,
+                    "unit": "deg",
+                },
+            ],
+            "closure_joints": [
+                {
+                    "id": "loop",
+                    "parent_id": coupler,
+                    "child_id": rocker,
+                    "parent_frame": "C",
+                    "child_frame": "C",
+                    "kind": "revolute",
+                }
+            ],
+        }
+    ).model_dump(mode="json")
+    result = assembly_adapter.simulate(
+        {
+            "definition": definition,
+            "placement": assembly_adapter.poses(definition),
+            "parts": [
+                {
+                    "object_id": i,
+                    "mass_kg": 0.02,
+                    "center_of_mass_local_m": [0, 0, 0],
+                    "inertia_local_kg_m2": [[1e-5, 0, 0], [0, 1e-5, 0], [0, 0, 1e-5]],
+                }
+                for i in ids
+            ],
+            "gravity_m_s2": [0, 0, -9.80665],
+            "duration_s": 2 * math.pi,
+            "time_step_s": 2 * math.pi / 7200,
+            "sample_interval_s": 2 * math.pi / 72,
+            "drives": [{"joint_id": "input", "speed": 1, "unit": "rad/s"}],
+        }
+    )
+    assert result["constraint_status"] == "pass"
+    assert len(result["samples"]) == 73
+    for sample in result["samples"]:
+        poses = sample["poses_mm"]
+        crank_pose = poses[crank]
+        assert crank_pose[0][3] == pytest.approx(0, abs=1e-5)
+        assert crank_pose[1][3] == pytest.approx(0, abs=1e-5)
+        assert crank_pose[0][0] == pytest.approx(math.cos(sample["time_s"]), abs=2e-4)
+        assert crank_pose[1][0] == pytest.approx(math.sin(sample["time_s"]), abs=2e-4)
+        c1 = [poses[coupler][r][3] + 70 * poses[coupler][r][0] for r in range(3)]
+        c2 = [poses[rocker][r][3] + 60 * poses[rocker][r][0] for r in range(3)]
+        assert math.dist(c1, c2) < 0.01
 
 
 @pytest.fixture
@@ -36,6 +165,74 @@ def native_motion_workers(monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     monkeypatch.setenv("UGDE_OCC_PYTHON", str(occ_python))
     monkeypatch.setenv("UGDE_CHRONO_PYTHON", str(chrono_python))
     return occ_python, chrono_python
+
+
+@pytest.mark.usefixtures("native_motion_workers")
+def test_finite_revolute_stop_preserves_a_nonzero_starting_coordinate():
+    definition = DefineAssemblyArguments.model_validate(
+        {
+            "root_id": "ground",
+            "unit": "mm",
+            "parts": [
+                {"object_id": identity, "frames": [{"name": "pivot", "origin": [0, 0, 0]}]}
+                for identity in ("ground", "rod")
+            ],
+            "joints": [
+                {
+                    "id": "hinge",
+                    "parent_id": "ground",
+                    "child_id": "rod",
+                    "parent_frame": "pivot",
+                    "child_frame": "pivot",
+                    "kind": "revolute",
+                    "position": 20,
+                    "lower": 10,
+                    "upper": 25,
+                    "unit": "deg",
+                }
+            ],
+        }
+    ).model_dump(mode="json")
+    parts = [
+        {
+            "object_id": "ground",
+            "mass_kg": 1,
+            "center_of_mass_local_m": [0, 0, 0],
+            "inertia_local_kg_m2": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        },
+        {
+            "object_id": "rod",
+            "mass_kg": 0.02,
+            "center_of_mass_local_m": [0.025, 0, 0],
+            "inertia_local_kg_m2": [
+                [0.02 * (0.004**2 + 0.004**2) / 12, 0, 0],
+                [0, 0.02 * (0.05**2 + 0.004**2) / 12, 0],
+                [0, 0, 0.02 * (0.05**2 + 0.004**2) / 12],
+            ],
+        },
+    ]
+    result = assembly_adapter.simulate(
+        {
+            "definition": definition,
+            "placement": assembly_adapter.poses(definition),
+            "parts": parts,
+            "gravity_m_s2": [0, -9.80665, 0],
+            "duration_s": 0.2,
+            "time_step_s": 0.0005,
+            "sample_interval_s": 0.01,
+            "drives": [],
+        }
+    )
+    assert result["linear_solver"] == "BARZILAIBORWEIN"
+    assert result["constraint_status"] == "pass"
+    angles = [
+        math.degrees(math.atan2(s["poses_mm"]["rod"][1][0], s["poses_mm"]["rod"][0][0]))
+        for s in result["samples"]
+    ]
+    assert angles[0] == pytest.approx(20, abs=1e-6)
+    assert min(angles) >= 9.95
+    assert max(angles) <= 25.05
+    assert angles[-1] == pytest.approx(10, abs=0.05)
 
 
 def create_box(

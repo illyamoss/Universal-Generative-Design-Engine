@@ -1,10 +1,12 @@
 """Real-library structured design, placement, replay and frozen-focus acceptance."""
 
+import math
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from test_composition import occ_worker  # noqa: F401
 
 from design_engine.api.server import build_app
 from design_engine.application import Engine, EngineError
@@ -51,6 +53,64 @@ def run(
 
 def output(result: dict[str, Any]) -> str:
     return str(next(iter(result["outputs"].values()))["object_id"])
+
+
+@pytest.mark.usefixtures("occ_worker")
+def test_detached_parameterized_boolean_tool_rebuilds_with_its_source(tmp_path: Path):
+    engine = Engine(tmp_path)
+    wid = engine.create_workspace("start")["workspace_id"]
+    solid = output(
+        run(engine, wid, "geometry.cad_box", {"size": {"value": [20, 20, 10], "unit": "mm"}})
+    )
+    run(
+        engine,
+        wid,
+        "document.set_parameter",
+        {"name": "radius", "definition": {"value": 2, "unit": "mm"}},
+    )
+    fluid = output(
+        run(
+            engine,
+            wid,
+            "geometry.cad_cylinder",
+            {"radius": {"parameter": "radius"}, "height": 10, "unit": "mm"},
+        )
+    )
+    run(
+        engine,
+        wid,
+        "geometry.cad_translate",
+        {"object_id": fluid, "translation": {"value": [10, 10, 0], "unit": "mm"}},
+    )
+    cutter = output(
+        run(
+            engine,
+            wid,
+            "document.create_instance",
+            {"object_id": fluid, "name": "Subtraction copy"},
+        )
+    )
+    run(engine, wid, "document.detach_instance", {"object_id": cutter})
+    run(
+        engine,
+        wid,
+        "geometry.cad_boolean",
+        {"target_id": solid, "tool_id": cutter, "mode": "difference"},
+    )
+    before = engine.workspace(wid)["main_revision"]
+    run(
+        engine,
+        wid,
+        "document.set_parameter",
+        {"name": "radius", "definition": {"value": 3, "unit": "mm"}},
+    )
+    current = engine.revision(wid, engine.workspace(wid)["main_revision"])
+    parts = {o["id"]: o for o in current["document"]["objects"]}
+    assert parts[fluid]["measurements"]["volume_mm3"] == pytest.approx(90 * math.pi, abs=1e-6)
+    assert parts[solid]["measurements"]["volume_mm3"] == pytest.approx(
+        4000 - 90 * math.pi, abs=1e-6
+    )
+    assert engine.revision(wid, before)["document"]["parameters"]["radius"]["value"] == 2
 
 
 def test_structure_instances_colors_and_guarded_edits(tmp_path: Path) -> None:

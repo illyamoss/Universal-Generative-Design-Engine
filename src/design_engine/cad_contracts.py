@@ -62,7 +62,10 @@ class CadTorusArguments(CadCreation):
 
 
 class CadSweepArguments(CadCreation):
-    profile: list[tuple[ProfileCoordinate, ProfileCoordinate]] = Field(min_length=3, max_length=64)
+    profile: list[tuple[ProfileCoordinate, ProfileCoordinate]] | None = Field(
+        default=None, min_length=3, max_length=64
+    )
+    profile_radius: PositiveLength | None = None
     path: list[Point] = Field(min_length=2, max_length=64)
     curve: Literal["polyline", "spline", "arc"]
     profile_x: Direction
@@ -71,7 +74,11 @@ class CadSweepArguments(CadCreation):
 
     @model_validator(mode="after")
     def distinct_points(self) -> Self:
-        if len(set(self.profile)) != len(self.profile) or len(set(self.path)) != len(self.path):
+        if (self.profile is None) == (self.profile_radius is None):
+            raise ValueError("Provide exactly one of profile or profile_radius")
+        if (self.profile is not None and len(set(self.profile)) != len(self.profile)) or len(
+            set(self.path)
+        ) != len(self.path):
             raise ValueError("profile and open path must have unique points")
         if self.curve == "arc" and len(self.path) != 3:
             raise ValueError("arc path requires exactly three points")

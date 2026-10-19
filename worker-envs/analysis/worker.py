@@ -297,6 +297,14 @@ def mesh_geometry(arguments, fluid=False, faceted_source=False):
             for dimension, tag in boundary:
                 if not fluid and (dimension, tag) not in body_faces[region.get("body_index", 0)]:
                     continue
+                if region.get("center_mm") is not None:
+                    center = np.asarray(gmsh.model.occ.getCenterOfMass(dimension, tag))
+                    expected_center = np.asarray(region["center_mm"], dtype=float) * 0.001
+                    if (
+                        np.linalg.norm(center - expected_center)
+                        > region["center_tolerance_mm"] * 0.001
+                    ):
+                        continue
                 box = gmsh.model.getBoundingBox(dimension, tag)
                 if region.get("axis") is not None:
                     axis = "xyz".index(region["axis"])
@@ -440,7 +448,11 @@ def mesh_geometry(arguments, fluid=False, faceted_source=False):
             or min(determinant) <= 0
             or min(quality) < arguments["minimum_quality"]
         ):
-            raise ValueError("Mesh fails the requested signed-quality/Jacobian threshold")
+            raise ValueError(
+                f"Mesh fails the requested signed-quality/Jacobian threshold: "
+                f"minSICN={min(quality):.8g}, required={arguments['minimum_quality']:.8g}, "
+                f"minDetJac={min(determinant):.8g}"
+            )
         gmsh.write("mesh.msh")
         if fluid:
             gmsh.option.setNumber("Mesh.Format", 42)

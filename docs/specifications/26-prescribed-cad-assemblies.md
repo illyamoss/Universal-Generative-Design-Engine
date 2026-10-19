@@ -5,6 +5,9 @@ joints and revision-pinned motion evidence through the existing registry. OpenCA
 geometry and exact B-Rep queries; Project Chrono owns rigid-body constraints and dynamics.
 The application adds no geometry, kinematics or physics solver.
 
+The corrected motor direction, finite/full-circle limit conventions, solver selection and
+native bounds pruning are authoritative in [38](38-engineering-workflow-reliability.md).
+
 `assembly.define` selects 2–16 distinct existing CAD objects, one root, named attachment
 frames per part and a connected directed tree of fixed, revolute, slider or ball joints.
 Each child has exactly one tree parent. Optional `closure_joints` add native constraints

@@ -24,7 +24,7 @@ class ManufacturingProfile(StrictModel):
     maximum_overhang_deg: float | None = Field(default=None, ge=0, le=90, allow_inf_nan=False)
     contact_tolerance: float = Field(default=0.01, gt=0, le=1, allow_inf_nan=False)
     minimum_wall: Dimension | None = None
-    sampling_limit: int = Field(default=2048, ge=16, le=10000)
+    sampling_limit: int = Field(default=2048, ge=16, le=100000)
     require_tool_access: bool = False
     tool_diameter_mm: Dimension | None = None
     tool_access_length_mm: Dimension | None = None
@@ -57,6 +57,7 @@ class ManufacturingProfile(StrictModel):
             if (
                 self.sampling_limit
                 * len(self.tool_axes)
+                * 2
                 * (2 * self.tool_circumferential_samples + 1)
                 > MAX_MANUFACTURING_RAY_TESTS
             ):

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from design_engine.adapters.runtime import DEFAULT_IMAGE, docker_executable
 from design_engine.analysis_verification import (
     assess_refinement,
     assess_solution,
@@ -18,8 +19,6 @@ from design_engine.analysis_verification import (
 )
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_IMAGE = "ugde-analysis:gmsh4.15.2-ccx2.21-su2.8.5.0"
 
 
 class AnalysisFailure(Exception):
@@ -242,8 +241,13 @@ def _run_single(
     materials += [ply["material"] for ply in (arguments.get("laminate") or {}).get("plies", [])]
     if any(material and material.get("kind") == "hashin_3d" for material in materials):
         image = os.environ.get("UGDE_COMPOSITE_IMAGE", DEFAULT_IMAGE + "-hashin1")
+    docker = docker_executable()
+    if docker is None:
+        raise AnalysisFailure(
+            "Docker CLI unavailable; set UGDE_DOCKER or install Docker", "runtime"
+        )
     command = [
-        "docker",
+        docker,
         "run",
         "--rm",
         "--name",
@@ -304,7 +308,7 @@ def _run_single(
     finally:
         try:
             cleanup = subprocess.run(
-                ["docker", "rm", "--force", name], capture_output=True, timeout=15, check=False
+                [docker, "rm", "--force", name], capture_output=True, timeout=15, check=False
             )
             if cleanup.returncode and b"No such container" not in cleanup.stderr:
                 logger.error(

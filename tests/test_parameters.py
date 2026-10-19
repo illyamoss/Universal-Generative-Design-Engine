@@ -25,6 +25,39 @@ def literal(value: float, unit: str = "mm") -> dict[str, Any]:
     return {"value": value, "unit": unit}
 
 
+def test_long_parameter_history_rebuilds_without_a_32_feature_ceiling(tmp_path: Path):
+    engine = Engine(tmp_path)
+    design = Design(engine)
+    design.parameter("width", "width", literal(20))
+    made = design.execute(
+        "box", "geometry.box", {"size": {"value": [ref("width"), 10, 5], "unit": "mm"}}
+    )
+    for index in range(40):
+        design.execute(
+            f"edit-{index}",
+            "document.set_width",
+            {"object_id": made["object_id"], "width": ref("width"), "unit": "mm"},
+        )
+    result = design.parameter("change", "width", literal(25))
+    assert len(result["rebuilt_operation_ids"]) == 41
+    doc = engine.revision(design.workspace, design.revision)["document"]
+    assert doc["objects"][0]["measurements"]["volume_mm3"] == pytest.approx(1250)
+
+
+def test_rebuild_timeout_preserves_the_accepted_revision(tmp_path: Path, monkeypatch):
+    engine = Engine(tmp_path)
+    design = Design(engine)
+    design.parameter("width", "width", literal(20))
+    design.execute("box", "geometry.box", {"size": {"value": [ref("width"), 10, 5], "unit": "mm"}})
+    before = counts(engine)
+    revision = design.revision
+    monkeypatch.setattr("design_engine.application.PARAMETRIC_REBUILD_TIMEOUT_SECONDS", 0)
+    with pytest.raises(EngineError, match="rebuild exceeded"):
+        design.parameter("change", "width", literal(25))
+    assert counts(engine) == before
+    assert engine.workspace(design.workspace)["main_revision"] == revision
+
+
 def ref(name: str) -> dict[str, str]:
     return {"parameter": name}
 
@@ -482,22 +515,17 @@ def test_mcp_parameterized_plate(tmp_path: Path) -> None:
             )
 
 
-def test_modeling_budget_allows_parameter_edits_at_the_limit(tmp_path: Path) -> None:
+def test_parameterized_many_part_document_rebuilds_beyond_old_feature_limit(tmp_path: Path) -> None:
     engine = Engine(tmp_path)
     design = Design(engine)
     design.parameter("declare", "width", literal(20))
     design.execute("bound", "geometry.box", {"size": {"value": [ref("width"), 2, 3], "unit": "mm"}})
-    for index in range(31):
+    for index in range(40):
         design.execute(
             f"literal-{index}", "geometry.box", {"size": {"value": [1, 1, 1], "unit": "mm"}}
         )
-    saved = counts(engine)
-    with pytest.raises(EngineError) as failure:
-        design.execute("over-budget", "geometry.box", {"size": {"value": [1, 1, 1], "unit": "mm"}})
-    assert failure.value.code == "resource_limit"
-    assert counts(engine) == saved
     output = design.parameter("resize", "width", literal(42))
-    assert len(output["rebuilt_operation_ids"]) == 32
+    assert len(output["rebuilt_operation_ids"]) == 41
     doc = engine.revision(design.workspace, design.revision)["document"]
-    assert len(doc["objects"]) == 32
+    assert len(doc["objects"]) == 41
     assert doc["objects"][0]["measurements"]["volume_mm3"] == pytest.approx(252)

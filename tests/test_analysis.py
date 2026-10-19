@@ -71,6 +71,53 @@ def arguments(identity, size=5):
     }
 
 
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_face_centroids_disambiguate_two_coplanar_outlets(tmp_path):
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "blank", [100, 30, 10])
+    body = made["outputs"]["blank"]["object_id"]
+    cutter = box(engine, workspace, made["result_revision"], "slot", [80, 10, 10])
+    cut_id = cutter["outputs"]["slot"]["object_id"]
+    moved = execute(
+        engine,
+        workspace,
+        cutter["result_revision"],
+        "position",
+        {
+            "id": "position",
+            "name": "geometry.cad_translate",
+            "version": 1,
+            "arguments": {"object_id": cut_id, "translation": {"value": [20, 10, 0], "unit": "mm"}},
+        },
+    )
+    cut = execute(
+        engine,
+        workspace,
+        moved["result_revision"],
+        "cut",
+        {
+            "id": "cut",
+            "name": "geometry.cad_boolean",
+            "version": 1,
+            "arguments": {"target_id": body, "tool_id": cut_id, "mode": "difference"},
+        },
+    )
+    args = arguments(body)
+    args["regions"] = [
+        {"name": "inlet", "axis": "x", "coordinate_mm": 0, "center_mm": [0, 15, 5]},
+        {"name": "lower", "axis": "x", "coordinate_mm": 100, "center_mm": [100, 5, 5]},
+        {"name": "upper", "axis": "x", "coordinate_mm": 100, "center_mm": [100, 25, 5]},
+    ]
+    result = engine.analyze(request(workspace, cut["result_revision"], "mesh.generate", args))
+    assert result["status"] == "succeeded", result
+    evidence = result["outputs"]["result"]
+    regions = json.loads(engine.artifact(workspace, evidence["regions_artifact_id"]).read_text())[
+        "regions"
+    ]
+    assert regions["lower"]["face_count"] == regions["upper"]["face_count"] == 1
+    assert set(regions["lower"]["node_ids"]).isdisjoint(regions["upper"]["node_ids"])
+
+
 def structural(identity, size=5):
     return {
         **arguments(identity, size),

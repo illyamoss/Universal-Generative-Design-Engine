@@ -3,6 +3,9 @@
 Implementation contract v2. Derive immutable results against a pinned revision through
 the existing registry; never change source geometry or a revision pointer.
 
+Derived CAD degenerate-triangle cleanup, end/flank cutter placements, sample budgets and
+localized wall findings are refined by [38](38-engineering-workflow-reliability.md).
+
 ## Manufacturing checks
 
 `manufacturing.check` selects explicit objects and a named/versioned profile with

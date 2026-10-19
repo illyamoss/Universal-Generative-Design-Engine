@@ -42,11 +42,18 @@ def minimum_wall_finding(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict
             "reason": "Trimesh did not return finite positive thickness at every sample",
         }
     minimum = float(thickness.min())
+    minimum_index = int(np.argmin(thickness))
+    thin_indices = indices[thickness < profile["minimum_wall"]]
     complete = len(indices) == len(mesh.faces)
     limit = profile["minimum_wall"]
     return {
         "status": "fail" if minimum < limit else "pass" if complete else "not_evaluated",
         "minimum_sampled_wall_mm": minimum,
+        "minimum_sampled_face_index": int(indices[minimum_index]),
+        "minimum_sampled_point_mm": mesh.triangles_center[indices[minimum_index]].tolist(),
+        "undersize_sample_count": len(thin_indices),
+        "undersize_face_indices": thin_indices[:1000].tolist(),
+        "indices_truncated": len(thin_indices) > 1000,
         "required_minimum_mm": limit,
         "sampled_face_count": len(indices),
         "total_face_count": len(mesh.faces),
@@ -79,7 +86,7 @@ def tool_access_finding(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[
 
     for axis_tuple in profile["tool_axes"]:
         axis = np.asarray(axis_tuple, dtype=float)
-        candidates = np.flatnonzero(normals @ axis > MACHINING_NORMAL_TOLERANCE)
+        candidates = np.flatnonzero(normals @ axis >= -MACHINING_NORMAL_TOLERANCE)
         if len(candidates) == 0:
             continue
         reference = np.array([1.0, 0.0, 0.0])
@@ -90,10 +97,23 @@ def tool_access_finding(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[
         basis_v = np.cross(axis, basis_u)
         ring = np.cos(angles)[:, None] * basis_u + np.sin(angles)[:, None] * basis_v
         cutter_samples = np.concatenate((np.zeros((1, 3)), ring * (radius * 0.5), ring * radius))
+        # Include flank contact, not just a tool tip centered on the surface.
+        # Centering a disk on a vertical wall puts half the cutter inside the
+        # finished part and incorrectly rejects ordinary profile milling.
+        radial_normals = normals[candidates] - (normals[candidates] @ axis)[:, None] * axis
+        lengths = np.linalg.norm(radial_normals, axis=1)
+        radial_offsets = np.divide(
+            radial_normals * radius,
+            lengths[:, None],
+            out=np.zeros_like(radial_normals),
+            where=lengths[:, None] > MACHINING_NORMAL_TOLERANCE,
+        )
+        placements = np.stack((np.zeros_like(radial_offsets), radial_offsets), axis=1)
         origins = (
-            points[candidates, None, :]
-            + axis[None, None, :] * clearance
-            + cutter_samples[None, :, :]
+            points[candidates, None, None, :]
+            + normals[candidates, None, None, :] * clearance
+            + placements[:, :, None, :]
+            + cutter_samples[None, None, :, :]
         ).reshape(-1, 3)
         directions = np.broadcast_to(axis, origins.shape)
         inside = mesh.contains(origins)
@@ -110,8 +130,8 @@ def tool_access_finding(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[
                 directions[hit_rays],
             )
             blocked_rays[hit_rays[hit_distances <= access_length - clearance]] = True
-        collisions = (inside | blocked_rays).reshape(len(candidates), -1)
-        clear = ~collisions.any(axis=1)
+        collisions = (inside | blocked_rays).reshape(len(candidates), 2, -1)
+        clear = (~collisions.any(axis=2)).any(axis=1)
         accessible[candidates[clear]] = True
 
     blocked = np.flatnonzero(~accessible)
@@ -134,7 +154,7 @@ def tool_access_finding(mesh: trimesh.Trimesh, profile: dict[str, Any]) -> dict[
         "sampling": f"all triangle centroids with {radial_sampling}"
         if complete
         else f"uniform triangle-index samples with {radial_sampling}",
-        "method": "Trimesh 5.1.1 point containment and finite ray intersector with a cylindrical cutter envelope",
+        "method": "Trimesh 5.1.1 containment and finite rays; cylindrical end/flank-contact placements",
         "limitations": "Discrete face, radial and axial sampling for declared tool axes; not a toolpath, holder, fixture, machine-kinematic, cutting-force or continuous collision simulation",
     }
 
@@ -206,6 +226,7 @@ def main() -> None:
     meshes = []
     triangles = 0
     orientation_normalization = []
+    tessellation_cleanup = []
     for source in request["sources"]:
         mesh = trimesh.load(source["path"], force="mesh", process=True)
         if (
@@ -217,6 +238,18 @@ def main() -> None:
         if source.get("representation") == "openvdb_level_set":
             mesh.fix_normals(multibody=True)
             orientation_normalization.append(source["object_id"])
+        if source.get("representation") == "opencascade_brep":
+            # STL float coordinates can collapse native pole triangles to zero
+            # area. Drop only those degeneracies, never fill or bridge holes.
+            count = len(mesh.faces)
+            mesh.update_faces(mesh.nondegenerate_faces(height=0))
+            mesh.remove_unreferenced_vertices()
+            tessellation_cleanup.append(
+                {
+                    "object_id": source["object_id"],
+                    "removed_degenerate_triangles": count - len(mesh.faces),
+                }
+            )
         triangles += len(mesh.faces)
         if triangles > 2_000_000:
             raise ValueError("Delivery exceeds the two million triangle scene budget")
@@ -225,6 +258,7 @@ def main() -> None:
         "backend": "trimesh",
         "trimesh_version": trimesh.__version__,
         "triangle_count": triangles,
+        "tessellation_cleanup": tessellation_cleanup,
         "orientation_normalization": {
             "method": "trimesh.fix_normals(multibody=True) on derived OpenVDB surfaces",
             "object_ids": orientation_normalization,
@@ -236,6 +270,7 @@ def main() -> None:
             ray_budget = sum(
                 min(len(mesh.faces), profile["sampling_limit"])
                 * len(profile["tool_axes"])
+                * 2
                 * (2 * profile["tool_circumferential_samples"] + 1)
                 for _, mesh in meshes
             )

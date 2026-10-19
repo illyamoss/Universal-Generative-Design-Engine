@@ -16,7 +16,7 @@ from test_mesh_fields import field_sphere, qualified_openvdb, start  # noqa: F40
 from design_engine.adapters import delivery
 from design_engine.api.server import build_app
 from design_engine.application import EngineError
-from design_engine.delivery_contracts import DeliveryRequest
+from design_engine.delivery_contracts import DeliveryRequest, ManufacturingProfile
 
 
 def request(workspace, revision, identity, format=None, profile=None, key="delivery"):
@@ -184,6 +184,67 @@ def test_cnc_tool_access_uses_declared_tool_diameter_to_screen_a_pocket():
     open_pocket.update_faces(range(len(open_pocket.faces) - 1))
     unknown = tool_access_finding(open_pocket, {**base_profile, "tool_diameter_mm": 2})
     assert unknown["status"] == "not_evaluated"
+
+
+def test_two_sided_plate_profile_is_accessible_by_cutter_flank():
+    from design_engine.workers.delivery import tool_access_finding
+
+    plate = trimesh.creation.box(extents=[80, 14, 4])
+    finding = tool_access_finding(
+        plate,
+        {
+            "sampling_limit": 2048,
+            "tool_diameter_mm": 3,
+            "tool_access_length_mm": 40,
+            "contact_tolerance": 0.01,
+            "tool_circumferential_samples": 8,
+            "tool_axes": [[0, 0, 1], [0, 0, -1]],
+        },
+    )
+    assert finding["status"] == "pass"
+    assert finding["inaccessible_sample_count"] == 0
+
+
+def test_cad_degenerate_stl_triangles_do_not_create_false_open_solids(tmp_path: Path):
+    import numpy as np
+
+    mesh = trimesh.creation.box(extents=[10, 10, 10])
+    vertices = mesh.vertices.copy()
+    bad = trimesh.Trimesh(
+        vertices=vertices, faces=np.vstack([mesh.faces, [0, 0, 1]]), process=False
+    )
+    source = tmp_path / "cad.stl"
+    bad.export(source)
+    result = delivery.run(
+        {
+            "name": "manufacturing.check",
+            "sources": [
+                {"object_id": "cad", "path": str(source), "representation": "opencascade_brep"}
+            ],
+            "arguments": {
+                "profile": ManufacturingProfile.model_validate(
+                    DeliveryRequest.model_validate(
+                        {
+                            "workspace_id": "w",
+                            "source_revision": "r",
+                            "idempotency_key": "check",
+                            "operation": {
+                                "id": "check",
+                                "name": "manufacturing.check",
+                                "arguments": {
+                                    "object_ids": ["cad"],
+                                    "unit": "mm",
+                                    "profile": profile(pose={"origin": [5, 5, 5]}),
+                                },
+                            },
+                        }
+                    ).operation.arguments["profile"]
+                ).model_dump(mode="json")
+            },
+        }
+    )
+    assert result["objects"][0]["findings"]["closure"]["status"] == "pass"
+    assert result["tessellation_cleanup"][0]["removed_degenerate_triangles"] == 1
 
 
 @pytest.mark.parametrize(

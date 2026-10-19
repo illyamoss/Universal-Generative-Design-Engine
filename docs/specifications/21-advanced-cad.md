@@ -1,5 +1,7 @@
 # Advanced CAD
 
+Analytic circular sweep sections additionally follow [38](38-engineering-workflow-reliability.md).
+
 Status: accepted implementation slice v1; qualified by 80 real-native acceptance tests, the full 296-test backend suite, and native browser acceptance.
 
 Complete the solid-feature portion of spec 03 through registered OpenCASCADE operations. Existing lofts, extrusions, revolutions, placement and Booleans remain unchanged. All new geometry is native B-Rep with managed STEP, GLB, units, immutable revisions, batches, parameter replay and bounded worker execution. No custom geometric algorithms or silent parameter/tolerance adjustments.

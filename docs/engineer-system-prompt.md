@@ -62,6 +62,9 @@ These are possible operation families, not promises that every combination is su
 A family marked verified does not establish every material, boundary condition, derivative,
 motion guarantee, or result's adequacy. Read narrower qualification notes and returned evidence.
 Discover operations rather than limiting designs to the most familiar primitives.
+Before physics or queued optimization, check engine_get_runtime_status when exposed, or
+the capability's runtime_readiness. A qualified method can have a stopped worker or missing
+runtime. Resolve the named dependency; do not submit an expensive study assuming it is ready.
 
 Use engine MCP tools for modeling, inspection, snapshots, and delivery. Do not read engine
 source/tests or write local geometry scripts as a substitute for the MCP. Use other tools

@@ -13,6 +13,7 @@ from mcp.server.mcpserver.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 
 from design_engine.adapters.job_store import JobStoreError
+from design_engine.adapters.runtime import status as runtime_status
 from design_engine.analysis_contracts import AnalysisRequest
 from design_engine.application import Engine, EngineError
 from design_engine.contracts import (
@@ -47,11 +48,22 @@ def build_app(data_root: Path | None = None) -> FastAPI:
 
     def capabilities() -> dict[str, Any]:
         available = {definition.name: definition.capability() for definition in OPERATIONS.values()}
+        readiness = runtime_status()
+        for name, capability in available.items():
+            if name != "optimization.topology" and name.startswith(
+                ("analysis.", "optimization.", "mesh.")
+            ):
+                capability["runtime_readiness"] = readiness
         return available
 
     @mcp.tool()
+    def engine_get_runtime_status() -> dict[str, Any]:
+        """Check actual solver-image, Docker, broker and analysis-queue worker readiness."""
+        return runtime_status()
+
+    @mcp.tool()
     def engine_get_capabilities() -> dict[str, Any]:
-        """List the geometry operations currently available to this local server."""
+        """List operation contracts, qualification scope and current analysis-service readiness."""
         return capabilities()
 
     @mcp.tool()
@@ -423,6 +435,10 @@ def build_app(data_root: Path | None = None) -> FastAPI:
             yield
 
     app = FastAPI(lifespan=lifespan)
+
+    @app.get("/api/runtime")
+    def get_runtime_status() -> dict[str, Any]:
+        return runtime_status()
 
     @app.get("/api/capabilities")
     def get_capabilities() -> dict[str, Any]:
