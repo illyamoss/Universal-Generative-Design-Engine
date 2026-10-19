@@ -9,8 +9,8 @@ import { disposeObject } from "./scene";
 export type Theme = "light" | "dark";
 
 const palettes = {
-  light: { background: 0xf3f4f5, floor: "#f2f3f5", grid: "#c8cfd8", major: "#aeb9c7" },
-  dark: { background: 0x171b22, floor: "#1c2129", grid: "#232932", major: "#29313c" },
+  light: { background: 0xededed },
+  dark: { background: 0x1a1a1a },
 };
 
 /** Give unstyled engine previews a neutral finish; authored GLB materials remain untouched. */
@@ -43,31 +43,6 @@ export function applyDefaultFinish(root: THREE.Object3D, color = "#718397"): voi
     material.dispose();
   }
   for (const texture of textures) texture.dispose();
-}
-
-function gridTexture(theme: Theme): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 2048;
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Grid texture could not be created");
-  const palette = palettes[theme];
-  context.fillStyle = palette.floor;
-  context.fillRect(0, 0, 2048, 2048);
-  for (let index = 0; index <= 40; index++) {
-    const position = (index / 40) * 2048;
-    context.strokeStyle = index % 5 === 0 ? palette.major : palette.grid;
-    context.lineWidth = index % 5 === 0 ? 1.4 : 0.8;
-    context.beginPath();
-    context.moveTo(position, 0);
-    context.lineTo(position, 2048);
-    context.moveTo(0, position);
-    context.lineTo(2048, position);
-    context.stroke();
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  return texture;
 }
 
 function studioEnvironment(): THREE.DataTexture {
@@ -117,7 +92,7 @@ export class Studio {
   private readonly fill = new THREE.HemisphereLight(0xe5edfa, 0x7a8492, 0.9);
   private readonly composer: EffectComposer;
   private readonly outline: OutlinePass;
-  private floor: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial> | null = null;
+  private floor: THREE.Mesh<THREE.PlaneGeometry, THREE.ShadowMaterial> | null = null;
   private diagonal = 1;
   private readonly center = new THREE.Vector3();
   private theme: Theme = "light";
@@ -169,32 +144,32 @@ export class Studio {
     // Additive edges wash out on a pale floor; alpha blending retains their original hue.
     this.outline.overlayMaterial.blending =
       theme === "light" ? THREE.NormalBlending : THREE.AdditiveBlending;
-    this.scene.background = new THREE.Color(palettes[theme].background);
+    // Transparent output preserves the exact system-theme CSS background through
+    // the tone-mapped postprocessing pipeline; lighting still affects the model.
+    this.scene.background = null;
+    this.renderer.setClearColor(0x000000, 0);
     this.scene.fog = new THREE.Fog(
       palettes[theme].background,
       this.diagonal * 6,
       this.diagonal * 24,
     );
-    if (this.floor) {
-      this.floor.material.map?.dispose();
-      this.floor.material.map = gridTexture(theme);
-      this.floor.material.map.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-      this.floor.material.needsUpdate = true;
-    }
+    if (this.floor) this.floor.material.opacity = theme === "light" ? 0.12 : 0.22;
     this.cameraChanged();
   }
 
   stage(bounds: THREE.Box3, diagonal: number): void {
     if (this.floor) {
       this.floor.removeFromParent();
-      this.floor.material.map?.dispose();
       disposeObject(this.floor);
     }
     this.diagonal = diagonal;
     const center = bounds.getCenter(this.center);
     this.floor = new THREE.Mesh(
       new THREE.PlaneGeometry(diagonal * 64, diagonal * 64),
-      new THREE.MeshStandardMaterial({ map: gridTexture(this.theme), roughness: 0.95 }),
+      new THREE.ShadowMaterial({
+        opacity: this.theme === "light" ? 0.12 : 0.22,
+        depthWrite: false,
+      }),
     );
     this.floor.name = "Preview stage";
     // Lower the presentation plane instead of translating authoritative geometry.
@@ -221,15 +196,9 @@ export class Studio {
     if (!this.floor) return;
     const distance = this.camera.position.distanceTo(this.center);
     const extent = Math.max(this.diagonal * 64, distance * 16);
-    const tile = this.diagonal * 8;
     this.floor.scale.setScalar(extent / (this.diagonal * 64));
-    this.floor.position.x = Math.round(this.camera.position.x / tile) * tile;
-    this.floor.position.y = Math.round(this.camera.position.y / tile) * tile;
-    this.floor.material.map?.repeat.set(extent / tile, extent / tile);
-    this.floor.material.map?.offset.set(
-      (this.floor.position.x - extent / 2) / tile,
-      (this.floor.position.y - extent / 2) / tile,
-    );
+    this.floor.position.x = this.camera.position.x;
+    this.floor.position.y = this.camera.position.y;
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.near = Math.max(this.diagonal * 6, distance * 2);
       this.scene.fog.far = Math.max(this.diagonal * 24, distance * 6);
@@ -241,7 +210,6 @@ export class Studio {
   }
 
   dispose(): void {
-    this.floor?.material.map?.dispose();
     if (this.floor) disposeObject(this.floor);
     this.environment.dispose();
     this.scene.remove(this.key, this.key.target, this.softbox, this.fill);

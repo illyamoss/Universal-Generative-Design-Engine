@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { trackpadNavigation } from "./navigation";
 import { SimulationViewer } from "./simulation";
 import { ProjectBrowser, parseModelTree } from "./project";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -13,7 +14,7 @@ import {
   XRayMode,
   type RevisionHistory,
 } from "./scene";
-import { applyDefaultFinish, Studio, type Theme } from "./studio";
+import { applyDefaultFinish, Studio } from "./studio";
 import "./style.css";
 
 const app = document.querySelector<HTMLElement>("#app");
@@ -32,7 +33,7 @@ app.innerHTML = `<div id="viewport"><canvas id="canvas" aria-label="Interactive 
     </div>
   </div><div id="status" role="status">Open a workspace URL to preview its design.</div></div>
   <div class="header-actions"><button id="history-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="history-panel">History</button>
-  <button id="theme" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"></button></div></header>
+</div></header>
   <aside id="history-panel" class="history-panel" aria-label="Version history" hidden>
     <div class="history-header"><div><span class="workspace-label">PROJECT</span><h2>Version history</h2></div>
       <button id="history-close" class="icon-button" type="button" aria-label="Close version history">×</button></div>
@@ -43,10 +44,9 @@ app.innerHTML = `<div id="viewport"><canvas id="canvas" aria-label="Interactive 
     <div id="history-message" class="history-message" role="status"></div>
   </aside>
   <div id="hover-label" role="tooltip" hidden></div>
-  <footer><div id="render-state" aria-live="off">Studio preview</div><details id="shortcut-help"><summary aria-label="Keyboard and mouse help">?</summary><div id="hint">C isolate / restore · X X-ray · F frame · Esc clear selection · P presentation<br>Drag / MMB orbit · Shift+MMB pan · Scroll zoom · Shift-click multi-select</div></details></footer>`;
+  <footer><div id="render-state" aria-live="off">Studio preview</div><details id="shortcut-help"><summary aria-label="Keyboard and mouse help">?</summary><div id="hint">C isolate / restore · X X-ray · F frame · Esc clear selection · P presentation<br>Two-finger scroll / drag / MMB orbit · Shift+two fingers / Shift+MMB pan · Pinch / Alt+scroll zoom · Shift-click multi-select</div></details></footer>`;
 const status = document.querySelector<HTMLElement>("#status")!;
 const canvas = document.querySelector<HTMLCanvasElement>("#canvas")!;
-const themeButton = document.querySelector<HTMLButtonElement>("#theme")!;
 const historyTrigger = document.querySelector<HTMLButtonElement>("#history-trigger")!;
 const historyPanel = document.querySelector<HTMLElement>("#history-panel")!;
 const historyClose = document.querySelector<HTMLButtonElement>("#history-close")!;
@@ -69,6 +69,7 @@ const createInput = document.querySelector<HTMLInputElement>("#create-input")!;
 
 const renderer = new THREE.WebGLRenderer({
   canvas,
+  alpha: true,
   antialias: true,
   powerPreference: "high-performance",
 });
@@ -85,33 +86,14 @@ const studio = new Studio(
   camera,
   document.querySelector<HTMLElement>("#render-state")!,
 );
-let theme: Theme = "light";
-try {
-  if (localStorage.getItem("ugde-theme") === "dark") theme = "dark";
-} catch (error) {
-  console.warn("Theme preference could not be read.", error);
-}
-function applyTheme(): void {
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+function applySystemTheme(): void {
+  const theme = systemTheme.matches ? "dark" : "light";
   document.documentElement.dataset.theme = theme;
   studio.setTheme(theme);
-  const label = `Switch to ${theme === "light" ? "dark" : "light"} theme`;
-  themeButton.setAttribute("aria-label", label);
-  themeButton.title = label;
-  themeButton.innerHTML =
-    theme === "light"
-      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 13.2A8.5 8.5 0 0 1 10.8 3.5a8.5 8.5 0 1 0 9.7 9.7Z"/></svg>'
-      : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>';
 }
-applyTheme();
-themeButton.addEventListener("click", () => {
-  theme = theme === "light" ? "dark" : "light";
-  applyTheme();
-  try {
-    localStorage.setItem("ugde-theme", theme);
-  } catch (error) {
-    console.warn("Theme preference could not be saved.", error);
-  }
-});
+applySystemTheme();
+systemTheme.addEventListener("change", applySystemTheme);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.1;
@@ -121,7 +103,7 @@ controls.zoomSpeed = 0.8;
 controls.zoomToCursor = true;
 controls.screenSpacePanning = true;
 controls.mouseButtons.MIDDLE = THREE.MOUSE.ROTATE;
-// OrbitControls maps Shift+rotate to pan, matching Blender's middle-mouse gesture.
+const disposeTrackpad = trackpadNavigation(canvas, controls);
 canvas.tabIndex = 0;
 const hint = document.querySelector<HTMLElement>("#hint")!;
 hint.setAttribute("aria-label", "Hover to identify · X toggles X-ray · F frames the model");
@@ -245,7 +227,11 @@ controls.addEventListener("end", () => {
   cameraGesturing = false;
 });
 canvas.addEventListener("pointerdown", () => canvas.focus());
-controls.addEventListener("change", () => studio.cameraChanged());
+controls.addEventListener("change", () => {
+  studio.cameraChanged();
+  canvas.dataset.cameraPosition = camera.position.toArray().join(",");
+  canvas.dataset.cameraTarget = controls.target.toArray().join(",");
+});
 function isTextEntry(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -766,6 +752,8 @@ window.addEventListener("pagehide", (event) => {
   cancelAnimationFrame(frame);
   if (model) disposeObject(model);
   studio.dispose();
+  disposeTrackpad();
+  systemTheme.removeEventListener("change", applySystemTheme);
   controls.dispose();
   renderer.dispose();
   window.removeEventListener("resize", resize);

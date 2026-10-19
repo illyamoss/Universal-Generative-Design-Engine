@@ -68,7 +68,7 @@ test("keeps the viewport clear within the minimal shell on narrow screens", asyn
   await expect(page.locator("#model-panel")).toBeHidden();
   await expect(page.locator("#history-panel")).toBeHidden();
   await expect(page.locator("#selection-card")).toBeHidden();
-  await expect(page.getByRole("button", { name: "Switch to dark theme" })).toBeVisible();
+  await expect(page.locator("#theme")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "History" })).toBeVisible();
   await expect(page.getByRole("button", { name: /X-ray/i })).toHaveCount(0);
   const canvas = await page.locator("#canvas").boundingBox();
@@ -161,30 +161,53 @@ test("history previews immutable revisions and promotes with the current-head gu
   expect(record(current.pointers).experiment).toBeTruthy();
 });
 
-test("persists light and dark themes and supports middle-mouse navigation", async ({
+test("follows the system theme and supports two-finger orbit, Shift-pan and pinch zoom", async ({
   page,
   request,
 }) => {
+  test.setTimeout(60000);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.addInitScript(() => localStorage.setItem("ugde-theme", "dark"));
   const design = await createScene(request, 1);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await open(page, design.workspaceId);
   await expect(page.locator("#status")).toContainText(design.revisionId);
-  await page.getByRole("button", { name: "Switch to dark theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(237, 237, 237)");
+  await expect(page.locator("#theme")).toHaveCount(0);
+  await page.screenshot({ path: "../.data/viewer-glass-light.png" });
+  await page.emulateMedia({ colorScheme: "dark" });
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(26, 26, 26)");
+  await page.screenshot({ path: "../.data/viewer-glass-dark.png" });
   await page.reload();
-  await expect(page.getByRole("button", { name: "Switch to light theme" })).toBeVisible();
-  await page.getByRole("button", { name: "Switch to light theme" }).click();
   await expect(page.locator("#status")).toContainText(design.revisionId);
-  const before = await page.locator("canvas").screenshot();
-  await page.mouse.move(320, 240);
-  await page.mouse.down({ button: "middle" });
-  await page.mouse.move(420, 290, { steps: 10 });
-  await page.mouse.up({ button: "middle" });
-  // Await the software-WebGL capture itself; polling can time out during a valid capture.
-  const after = await page.locator("canvas").screenshot();
-  expect(Buffer.compare(before, after)).not.toBe(0);
-  await expect(page.locator("#render-state")).toHaveText("Studio preview");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  const view = async () =>
+    page.locator("canvas").evaluate((element) => {
+      const canvas = element as HTMLCanvasElement;
+      const position = canvas.dataset.cameraPosition!.split(",").map(Number);
+      const target = canvas.dataset.cameraTarget!.split(",").map(Number);
+      return { position, target, radius: Math.hypot(...position.map((n, i) => n - target[i]!)) };
+    });
+  const before = await view();
+  await page.mouse.move(600, 400);
+  await page.mouse.wheel(45, 25);
+  await expect.poll(async () => (await view()).position.join()).not.toBe(before.position.join());
+  const orbited = await view();
+  expect(orbited.target).toEqual(before.target);
+  expect(orbited.radius).toBeCloseTo(before.radius, 6);
+  await page.keyboard.down("Shift");
+  await page.mouse.wheel(35, 20);
+  await page.keyboard.up("Shift");
+  await expect.poll(async () => (await view()).target.join()).not.toBe(before.target.join());
+  expect((await view()).radius).toBeCloseTo(before.radius, 6);
+  const panned = await view();
+  await page
+    .locator("canvas")
+    .dispatchEvent("wheel", { deltaY: 20, deltaMode: 0, ctrlKey: true, cancelable: true });
+  await expect.poll(async () => (await view()).radius).not.toBe(panned.radius);
   expect(errors).toEqual([]);
 });
 

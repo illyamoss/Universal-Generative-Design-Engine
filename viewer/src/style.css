@@ -2,7 +2,7 @@
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color-scheme: light;
   color: #222a35;
-  background: #f3f4f5;
+  background: rgb(237 237 237);
   --muted: #79818d;
   --button: rgb(255 255 255 / 74%);
   --border: rgb(32 45 64 / 10%);
@@ -15,7 +15,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   color: #e6ebf2;
-  background: #171b22;
+  background: rgb(26 26 26);
   --muted: #8993a2;
   --button: rgb(36 43 54 / 80%);
   --border: rgb(226 235 249 / 12%);
@@ -281,24 +281,6 @@ header {
   white-space: nowrap;
 }
 
-#theme {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 auto;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: var(--button);
-  box-shadow: 0 3px 12px var(--shadow);
-  color: inherit;
-  cursor: pointer;
-  pointer-events: auto;
-  backdrop-filter: blur(12px);
-  transition: transform 160ms ease;
-}
-
 .header-actions {
   display: flex;
   flex: 0 0 auto;
@@ -345,25 +327,6 @@ header {
 .revision-node:focus-visible {
   outline: 2px solid #7297bc;
   outline-offset: 3px;
-}
-
-#theme:hover {
-  transform: translateY(-1px);
-}
-
-#theme:focus-visible {
-  outline: 2px solid #7297bc;
-  outline-offset: 4px;
-}
-
-#theme svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.4;
 }
 
 .history-panel {
@@ -860,8 +823,7 @@ header {
 }
 #model-trigger,
 #history-trigger,
-#simulation-trigger,
-#theme {
+#simulation-trigger {
   border-radius: 7px;
   box-shadow: none;
   font-size: 12px;
@@ -1214,4 +1176,91 @@ input:focus-visible {
 .simulation-panel {
   padding: 16px;
   max-height: calc(100dvh - 125px);
+}
+
+/* Quiet, borderless glass surfaces; the model remains the visual focus. */
+:root {
+  --muted: #737373;
+  --button: rgb(255 255 255 / 42%);
+  --surface: rgb(255 255 255 / 58%);
+  --border: transparent;
+  --shadow: rgb(0 0 0 / 7%);
+}
+:root[data-theme="dark"] {
+  --muted: #a0a0a0;
+  --button: rgb(255 255 255 / 7%);
+  --surface: rgb(45 45 45 / 65%);
+  --border: transparent;
+  --shadow: rgb(0 0 0 / 25%);
+}
+.workspace-menu,
+.model-panel,
+.history-panel,
+.simulation-panel,
+.selection-card,
+#selection-card,
+#hover-label {
+  border: 0;
+  border-radius: 20px;
+  background: var(--surface);
+  color: inherit;
+  box-shadow:
+    0 16px 48px var(--shadow),
+    0 2px 8px rgb(0 0 0 / 3%);
+  backdrop-filter: blur(28px) saturate(1.25);
+  -webkit-backdrop-filter: blur(28px) saturate(1.25);
+}
+.header-actions button,
+.history-actions button,
+.model-actions button,
+.simulation-panel button,
+.icon-button,
+.rename-form button {
+  border: 0;
+  border-radius: 11px;
+  background: var(--button);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 3%);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  transition:
+    background 160ms ease,
+    transform 160ms ease;
+}
+.header-actions button:hover,
+.simulation-panel button:hover,
+.model-actions button:hover,
+.history-actions button:hover {
+  background: color-mix(in srgb, var(--button) 82%, currentColor 8%);
+}
+.header-actions button:active,
+.simulation-panel button:active {
+  transform: scale(0.97);
+}
+.workspace-menu input,
+#model-search,
+.simulation-panel select,
+.simulation-panel input[type="number"] {
+  border: 0;
+  border-radius: 10px;
+  background: var(--button);
+}
+.workspace-trigger {
+  border: 0;
+  border-radius: 12px;
+}
+.workspace-trigger:hover {
+  background: var(--button);
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 2px solid #7297bc;
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .header-actions button,
+  .simulation-panel button {
+    transition: none;
+  }
 }
