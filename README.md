@@ -25,7 +25,8 @@ tree, part selection, focus context, appearance, and revision history.
 
 **Viewer controls:** two-finger trackpad scrolling orbits, Shift + two fingers pans, and pinching or Alt + scrolling zooms. Left-drag/MMB orbit and right-drag/Shift+MMB pan also work. `F` frames the
 selection or design, `C` isolates the selected part, `X` toggles X-ray, `Escape` clears focus,
-and `?` opens keyboard and mouse help. Model and History open as floating side panels; the
+and `?` opens keyboard and mouse help. In X-ray mode, click repeatedly at the same spot to
+cycle through overlapping parts, including enclosed components. Model and History open as floating side panels; the
 borderless glass interface follows the system light/dark theme automatically. The grid is removed; the light background is RGB (237,237,237) and dark is (26,26,26).
 
 ### Simulation in the viewer

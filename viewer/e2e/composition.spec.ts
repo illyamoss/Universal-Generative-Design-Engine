@@ -11,7 +11,7 @@ function text(value: unknown): string {
   return value;
 }
 
-async function createScene(request: APIRequestContext, count: number) {
+async function createScene(request: APIRequestContext, count: number, nested = false) {
   const created = await request.post("/api/workspaces", {
     data: { idempotency_key: crypto.randomUUID() },
   });
@@ -33,9 +33,11 @@ async function createScene(request: APIRequestContext, count: number) {
         operations: [
           {
             id,
-            name: "geometry.box",
+            name: nested ? "geometry.sphere" : "geometry.box",
             version: 1,
-            arguments: { size: { value: [20 + index * 5, 10, 5], unit: "mm" } },
+            arguments: nested
+              ? { radius: 10 - index * 5, unit: "mm" }
+              : { size: { value: [20 + index * 5, 10, 5], unit: "mm" } },
           },
         ],
       },
@@ -622,4 +624,28 @@ test("loads a prescribed CAD joint configuration as separate parts", async ({ pa
     `Revision ${text(result.result_revision)} · 2 objects`,
   );
   await expect(page.locator("canvas")).toBeVisible();
+});
+
+test("X-ray clicks cycle through enclosed parts without changing normal selection", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60000);
+  const design = await createScene(request, 2, true);
+  await open(page, design.workspaceId);
+  await expect(page.locator("#status")).toContainText(design.revisionId);
+  const canvas = page.locator("#canvas");
+  await page.mouse.click(640, 360);
+  await expect(canvas).toHaveAttribute("data-selected-objects", design.objectIds[0]!);
+  await page.mouse.click(640, 360);
+  await expect(canvas).toHaveAttribute("data-selected-objects", design.objectIds[0]!);
+  await page.keyboard.press("x");
+  await page.mouse.click(640, 360);
+  await page.mouse.click(640, 360);
+  await expect(canvas).toHaveAttribute("data-selected-objects", design.objectIds[1]!);
+  await page.mouse.click(640, 360);
+  await expect(canvas).toHaveAttribute("data-selected-objects", design.objectIds[0]!);
+  await page.keyboard.press("x");
+  await page.mouse.click(640, 360);
+  await expect(canvas).toHaveAttribute("data-selected-objects", design.objectIds[0]!);
 });

@@ -151,6 +151,7 @@ const browser = new ProjectBrowser(
   },
 );
 let clickStart: { x: number; y: number; button: number } | null = null;
+let depthPick: { x: number; y: number; signature: string; index: number } | null = null;
 canvas.addEventListener("pointerdown", (event) => {
   clickStart = { x: event.clientX, y: event.clientY, button: event.button };
 });
@@ -161,6 +162,7 @@ canvas.addEventListener("pointerup", (event) => {
     Math.hypot(event.clientX - clickStart.x, event.clientY - clickStart.y) > 4
   ) {
     clickStart = null;
+    depthPick = null;
     return;
   }
   clickStart = null;
@@ -171,12 +173,31 @@ canvas.addEventListener("pointerup", (event) => {
     -((event.clientY - bounds.top) / bounds.height) * 2 + 1,
   );
   raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObject(model, true).find((entry) => {
-    const part = previewPartForIntersection(entry, model!);
-    return part?.visible;
-  });
-  const part = hit ? previewPartForIntersection(hit, model) : null;
+  const parts: THREE.Object3D[] = [];
+  for (const hit of raycaster.intersectObject(model, true)) {
+    const candidate = previewPartForIntersection(hit, model);
+    if (candidate?.visible && !parts.includes(candidate)) parts.push(candidate);
+  }
+  let index = 0;
+  if (xrayEnabled && parts.length) {
+    const signature = JSON.stringify([
+      activeWorkspaceId,
+      activeRevision,
+      // Ignore stationary OrbitControls roundoff (position precision: 10 nm).
+      camera.position.toArray().map((value) => value.toFixed(8)),
+      camera.quaternion.toArray().map((value) => value.toFixed(8)),
+      parts.map((part) => part.name),
+    ]);
+    if (
+      depthPick?.signature === signature &&
+      Math.hypot(event.clientX - depthPick.x, event.clientY - depthPick.y) <= 4
+    )
+      index = (depthPick.index + 1) % parts.length;
+    depthPick = { x: event.clientX, y: event.clientY, signature, index };
+  } else depthPick = null;
+  const part = parts[index] ?? null;
   browser.select(part?.name ?? null, event.shiftKey);
+  if (xrayEnabled) setHoveredPart(part, event);
 });
 let historyGeneration = 0;
 let pointerGeneration = 0;
@@ -258,6 +279,7 @@ function handleViewerShortcut(event: KeyboardEvent): void {
   } else if (event.code === "KeyX") {
     event.preventDefault();
     xrayEnabled = !xrayEnabled;
+    depthPick = null;
     xrayMode.setEnabled(xrayEnabled);
     canvas.dataset.xray = String(xrayEnabled);
     canvas.setAttribute(

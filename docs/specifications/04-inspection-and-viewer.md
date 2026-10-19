@@ -86,3 +86,13 @@ The keyboard-help `?` control and its popover use the same restrained, borderles
 Outside dismissal runs after the clicked control's own handler, so the first click still activates buttons and switches or toggles panels. Model, History and Simulation remain mutually exclusive; ARIA expanded state and persisted navigation state follow the visible panel. Programmatic panel changes update state directly and do not synthesize nested button clicks.
 
 Acceptance: the `?` control and help popover have translucent blurred surfaces in both themes. A single click opens and closes each panel, and a single click on a different panel switches to it while closing the prior panel. Clicking within a card does not dismiss it; clicking outside dismisses the card without swallowing the click action. Dismissing the selected-part card leaves the scene selection and MCP focus intact; clicking a part in the scene or model tree displays its card again.
+
+## X-ray depth selection
+
+In X-ray mode, repeated clicks within four CSS pixels cycle through distinct visible
+parts intersected by Three.js raycasting, ordered from front to back, then wrap. Multiple
+triangle hits on one part count once. Hidden parts are excluded. Changing camera pose,
+revision, hit stack or X-ray mode resets cycling; drags do not select. Shift-click retains
+existing additive selection behavior. Normal mode selects the frontmost part only.
+Acceptance: an enclosed part is reachable through its enclosing part in X-ray mode;
+repeated normal-mode clicks always select the outer part.
