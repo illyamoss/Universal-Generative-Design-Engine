@@ -50,24 +50,31 @@ A compact floating Simulation panel shares the existing viewport and navigation 
 A new running study opens it automatically; users can close it. Other right-side panels
 remain mutually exclusive. No document reload, camera reset or geometry revision occurs.
 
-- Select the study, field and scalar/vector/tensor component. Vector/tensor magnitude is
-  labeled magnitude; it is not an inferred engineering criterion such as von Mises stress.
-- A scientific Three.js lookup table colors the surface. The legend shows recorded units
-  and the actual per-frame surface range. Invalid fields fail visibly, never become zero.
-- Display options add declared displacement exaggeration, normalized vector-direction
-  arrows and a boundary-surface cutaway. Cutaway is not a sampled interior volume section.
-- A timeline supports pause/play, scrubbing and speed. Field playback shows retained
-  native increments only. Chrono motion uses Three.js translation/quaternion interpolation
-  between native poses; sampled collision checks do not certify intermediate poses.
-- Returning to Design geometry restores original part transforms and visibility. Revision
-  or workspace changes clear the old result state; obsolete requests cannot replace it.
-- Completion replaces live previews with published results. Failed/cancelled studies do
-  not retain provisional geometry as an accepted solution. Evidence qualification remains
-  visible independently of whether fields can be displayed.
+The card contains a list of revision-owned simulations and one Run/Stop action per
+row. It has no field/component selectors, display options, timeline, speed selector or
+numerical legend. Empty, queued and error states remain explicit; provisional rows are
+labeled Live (provisional). Names expose execution identity and qualification on hover.
 
-The browser caches at most three field frames and disposes replaced surfaces, vector
-geometry/materials, timers and original-state references. Deformation is a display scale,
-not a modified CAD model or an optimization result transferred into design geometry.
+Run displays retained results, automatically playing time-dependent fields or Chrono
+motion at their native timing. It does not submit a new solver job or invent analysis
+settings. Static results remain displayed until Stop. Stop restores original transforms
+and visibility; running another row switches atomically through the same cleanup path.
+No simulation is selected merely by opening the card.
+
+The viewer automatically selects stress, temperature, pressure, displacement or the
+first available native channel, in that order. Multi-component quantities use magnitude;
+this is not an inferred engineering criterion such as von Mises stress. Native quantity,
+units, per-frame range and qualification remain in the active row's hover details.
+Technical channel selection and inspection remain available through MCP artifacts.
+A scientific Three.js lookup table colors the surface. Invalid fields fail visibly.
+
+Field playback shows retained native increments only. Chrono motion uses Three.js
+translation/quaternion interpolation between native poses; sampled collision checks do
+not certify intermediate poses. Running a provisional row follows newly published native
+previews. Revision/workspace changes or removal of a selected provisional study restore
+design geometry; obsolete responses cannot replace a newer run. No camera reset or
+viewport resize occurs. The browser caches at most three field frames and disposes
+replaced surfaces, timers and original-state references.
 
 ## Acceptance evidence
 
@@ -76,7 +83,7 @@ archive fixtures verify time/frame identity. Cross-workspace reads, invalid indi
 cancelled attempts and removed sessions are rejected. Real CalculiX axial stress and
 20-increment dynamics, SU2 transient fields and Chrono motion pass the same viewer data
 path. A real SU2 test observes provisional fields before solver completion. Browser tests
-exercise field selection, time playback, live updates, motion, restoring design and an
+exercise the minimal list, Run/Stop, time playback, live updates, motion, restoring design and an
 unchanged viewport. Three.js interpolation is checked against an independent rigid pose.
 
 Not included: volume ray marching, internal interpolated sections, streamline integration,

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("shows fields, native time playback and restores design without resizing the viewport", async ({
+test("runs saved simulations from a minimal list and restores the design on Stop", async ({
   page,
   request,
 }) => {
@@ -138,31 +138,33 @@ test("shows fields, native time playback and restores design without resizing th
   await expect(page.locator("#status")).toContainText("1 object");
   const bounds = await page.locator("canvas").boundingBox();
   await page.locator("#simulation-trigger").click();
-  await page.getByLabel("Simulation study").selectOption("exec_fields/heat");
-  await expect(page.locator(".simulation-legend")).toContainText("NDTEMP · K");
-  await expect(page.locator("[data-time-label]")).toContainText("0.10000");
-  await page.getByText("Display options", { exact: true }).click();
-  await page.getByLabel("Deformation scale").fill("5");
-  await page.getByLabel("Play simulation").click();
-  await expect(page.locator("[data-time-label]")).toContainText("0.20000");
-  await expect(page.locator(".simulation-legend")).toContainText("340.0");
+  const panel = page.locator("#simulation-panel");
+  await expect(panel.locator(".simulation-list li")).toHaveCount(2);
+  await expect(panel.locator("select, input, details")).toHaveCount(0);
+  await page.getByRole("button", { name: "Run thermal simulation heat", exact: true }).click();
+  await expect(panel).toHaveAttribute("data-time", "0.2");
+  await expect(panel).toHaveAttribute("data-result", /NDTEMP · K.*340.0/);
   expect(await page.locator("canvas").boundingBox()).toEqual(bounds);
-  await page.getByLabel("Result field").selectOption("DISP");
-  await page.getByLabel("Vectors", { exact: true }).check();
-  await page.getByLabel("Cutaway", { exact: true }).check();
-  await page.screenshot({ path: "../.data/simulation-viewer-test.png" });
-  await page.getByLabel("Simulation study").selectOption("exec_motion/motion");
-  await page.getByLabel("Play simulation").click();
-  await expect(page.locator("[data-time-label]")).toContainText("0.20000");
-  await expect(page.locator("[data-message]")).toContainText("collisions: pass");
-  await page.getByLabel("Simulation study").selectOption({ label: "Design geometry" });
-  await expect(page.locator(".simulation-legend")).toBeEmpty();
+  await page.getByRole("button", { name: "Stop thermal simulation heat", exact: true }).click();
+  await expect(panel).not.toHaveAttribute("data-result");
+  await page.getByRole("button", { name: "Run motion simulation motion", exact: true }).click();
+  await expect(panel).toHaveAttribute("data-time", "0.2");
+  await expect(panel.locator('[data-simulation="exec_motion/motion"] span')).toHaveAttribute(
+    "title",
+    /collisions: pass/,
+  );
+  await page.getByRole("button", { name: "Stop motion simulation motion", exact: true }).click();
+  await expect(panel).not.toHaveAttribute("data-time");
   liveVersion = 1;
-  await expect(page.locator("[data-message]")).toContainText("LIVE", { timeout: 10000 });
+  const live = panel.locator('[data-simulation="exec_live/heat"]');
+  await expect(live).toContainText("Live (provisional)", { timeout: 10000 });
+  await live.getByRole("button", { name: /Run/ }).click();
+  await expect(panel).toHaveAttribute("data-result", /330.0/);
   liveVersion = 2;
-  await expect(page.locator(".simulation-legend")).toContainText("380.0", { timeout: 10000 });
+  await expect(panel).toHaveAttribute("data-result", /380.0/, { timeout: 10000 });
   liveVersion = 0;
-  await expect(page.locator("[data-message]")).not.toContainText("LIVE", { timeout: 10000 });
+  await expect(live).toHaveCount(0, { timeout: 10000 });
+  await expect(panel).not.toHaveAttribute("data-result");
   expect(await page.locator("canvas").boundingBox()).toEqual(bounds);
   await page.locator("#history-trigger").click();
   await expect(page.locator("#simulation-panel")).toBeHidden();

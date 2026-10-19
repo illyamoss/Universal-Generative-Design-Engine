@@ -99,17 +99,12 @@ interface MotionSample {
 export class SimulationViewer {
   private panel: HTMLElement;
   private trigger: HTMLButtonElement;
-  private select: HTMLSelectElement;
-  private field: HTMLSelectElement;
-  private component: HTMLSelectElement;
-  private timeline: HTMLInputElement;
-  private play: HTMLButtonElement;
+  private list: HTMLElement;
+  private fieldName = "";
+  private componentIndex = 0;
+  private frameIndex = 0;
+  private lastFrame = 0;
   private message: HTMLElement;
-  private legend: HTMLElement;
-  private scale: HTMLInputElement;
-  private vectors: HTMLInputElement;
-  private section: HTMLInputElement;
-  private speed: HTMLSelectElement;
   private workspace = "";
   private revision = "";
   private generation = 0;
@@ -128,6 +123,7 @@ export class SimulationViewer {
   private polling = false;
   private poll: number;
   private frameRequest = 0;
+  private resultError = "";
 
   get isOpen(): boolean {
     return !this.panel.hidden;
@@ -147,29 +143,12 @@ export class SimulationViewer {
     this.panel.hidden = true;
     this.panel.setAttribute("aria-label", "Simulation results");
     this.panel.innerHTML = `<div class="simulation-heading"><div><span class="workspace-label">ENGINEERING</span><h2>Simulation</h2></div><button data-close aria-label="Close simulation">×</button></div>
-      <div data-message role="status">No results on this revision.</div>
-      <label>Study<select data-study aria-label="Simulation study"><option value="">Design geometry</option></select></label>
-      <label>Field<select data-field aria-label="Result field"></select></label>
-      <label>Component<select data-component aria-label="Field component"></select></label>
-      <div data-legend class="simulation-legend"></div>
-      <details><summary>Display options</summary><label>Deformation scale<input data-scale type="number" aria-label="Deformation scale" min="0" max="10000" value="0" step="1"></label>
-      <div class="simulation-options"><label><input data-vectors type="checkbox"> Vectors</label><label><input data-section type="checkbox"> Cutaway</label></div></details>
-      <div class="simulation-playback"><button data-play aria-label="Play simulation">Play</button><select data-speed aria-label="Playback speed"><option value="0.25">¼×</option><option value="1" selected>1×</option><option value="2">2×</option></select></div>
-      <input data-time type="range" min="0" max="0" step="1" value="0" aria-label="Simulation time">
-      <div data-time-label class="simulation-time"></div><p class="simulation-note">Native results · SI units. Fields use retained solver samples; motion interpolates between poses. Vector arrows show direction. New results appear automatically.</p>`;
+      <div data-message role="status">No simulations on this revision.</div>
+      <ul class="simulation-list" aria-label="Simulations"></ul>`;
     document.querySelector("#app")!.append(this.panel);
     const get = <T extends Element>(selector: string): T => this.panel.querySelector<T>(selector)!;
-    this.select = get("[data-study]");
-    this.field = get("[data-field]");
-    this.component = get("[data-component]");
-    this.timeline = get("[data-time]");
-    this.play = get("[data-play]");
+    this.list = get(".simulation-list");
     this.message = get("[data-message]");
-    this.legend = get("[data-legend]");
-    this.scale = get("[data-scale]");
-    this.vectors = get("[data-vectors]");
-    this.section = get("[data-section]");
-    this.speed = get("[data-speed]");
     this.trigger.setAttribute("aria-controls", "simulation-panel");
     this.trigger.setAttribute("aria-expanded", "false");
     this.trigger.onclick = () => {
@@ -178,24 +157,6 @@ export class SimulationViewer {
     };
     get<HTMLButtonElement>("[data-close]").onclick = () => {
       this.setOpen(false);
-    };
-    this.select.onchange = () => {
-      void this.choose();
-    };
-    this.field.onchange = () => {
-      this.components();
-      this.draw();
-    };
-    this.component.onchange = () => this.draw();
-    this.scale.oninput = () => this.draw();
-    this.vectors.onchange = () => this.draw();
-    this.section.onchange = () => this.draw();
-    this.timeline.oninput = () => {
-      this.setPlaying(false);
-      void this.showFrame(Number(this.timeline.value));
-    };
-    this.play.onclick = () => {
-      this.setPlaying(!this.playing);
     };
     this.poll = window.setInterval(() => {
       void this.refresh();
@@ -227,7 +188,7 @@ export class SimulationViewer {
     this.workspace = workspace;
     this.revision = revision;
     this.studies = [];
-    this.select.replaceChildren(new Option("Design geometry", ""));
+    this.renderList();
     void this.refresh();
   }
   private reset(): void {
@@ -240,20 +201,14 @@ export class SimulationViewer {
     this.surface = null;
     this.samples = [];
     this.cache.clear();
-    this.legend.textContent = "";
     this.loading = false;
-    this.field.replaceChildren();
-    this.component.replaceChildren();
-    this.field.disabled = true;
-    this.component.disabled = true;
-    this.timeline.value = "0";
-    this.timeline.max = "0";
-    this.timeline.disabled = true;
-    this.play.disabled = true;
-    this.scale.disabled = true;
-    this.vectors.disabled = true;
-    this.section.disabled = true;
-    this.panel.querySelector("[data-time-label]")!.textContent = "";
+    this.fieldName = "";
+    this.componentIndex = 0;
+    this.frameIndex = 0;
+    this.lastFrame = 0;
+    this.resultError = "";
+    this.panel.removeAttribute("data-result");
+    this.panel.removeAttribute("data-time");
   }
   private restore(): void {
     for (const [part, original] of this.originals) {
@@ -319,7 +274,6 @@ export class SimulationViewer {
       const signature = (items: Study[]) =>
         items.map((study) => `${study.execution_id}/${study.operation_id}`).join();
       if (signature(studies) !== signature(this.studies)) {
-        const selected = this.select.value;
         const previousKeys = new Set(this.studies.map((study) => study.execution_id));
         this.studies = studies;
         if (
@@ -329,28 +283,18 @@ export class SimulationViewer {
           )
         )
           this.trigger.click();
-        this.select.replaceChildren(new Option("Design geometry", ""));
-        for (const study of studies)
-          this.select.add(
-            new Option(
-              `${study.kind === "motion" ? "Motion" : study.measurements.provisional ? "Live" : "STRESS" in study.fields ? "Structural" : "NDTEMP" in study.fields ? "Thermal" : "Pressure" in study.fields ? "Flow" : "Mesh"} · ${study.operation_id} · ${study.execution_id.slice(-6)}`,
-              `${study.execution_id}/${study.operation_id}`,
-            ),
-          );
-        this.select.value = selected;
         this.trigger.textContent = `Simulation${studies.length ? ` · ${studies.length}` : ""}`;
         if (
           this.current &&
-          !studies.some((study) => `${study.execution_id}/${study.operation_id}` === selected)
+          !studies.some(
+            (study) =>
+              study.execution_id === this.current?.execution_id &&
+              study.operation_id === this.current.operation_id,
+          )
         ) {
           this.reset();
-          if (studies.length) this.select.selectedIndex = 1;
-          await this.choose();
         }
-        if (!this.current && studies.length && !this.panel.hidden) {
-          this.select.selectedIndex = 1;
-          await this.choose();
-        }
+        this.renderList();
       }
       const updated = studies.find(
         (study) =>
@@ -371,13 +315,12 @@ export class SimulationViewer {
           record(job) && ["queued", "running", "cancel_requested"].includes(String(job.state)),
       );
       this.message.textContent =
-        active.length && !this.current?.measurements.provisional
-          ? `${active.length} study running / queued · awaiting published native results`
-          : this.current
-            ? this.qualification(this.current)
-            : studies.length
-              ? "Choose a study to inspect its native results."
-              : "No simulation results on this revision.";
+        this.resultError ||
+        (active.length
+          ? `${active.length} simulation${active.length === 1 ? "" : "s"} running / queued`
+          : studies.length
+            ? ""
+            : "No simulations on this revision.");
     } catch (error) {
       if (generation === this.generation)
         this.message.textContent =
@@ -399,16 +342,49 @@ export class SimulationViewer {
         : "not evaluated";
     return `Solved fields · adequacy: ${String(adequacy ?? "not evaluated")} · visualization does not certify the design`;
   }
-  private async choose(): Promise<void> {
-    const chosen = this.select.value;
+  private renderList(): void {
+    this.list.replaceChildren();
+    for (const study of this.studies) {
+      const row = document.createElement("li");
+      row.dataset.simulation = `${study.execution_id}/${study.operation_id}`;
+      const label = document.createElement("span");
+      const kind =
+        study.kind === "motion"
+          ? "Motion"
+          : "STRESS" in study.fields
+            ? "Structural"
+            : "NDTEMP" in study.fields
+              ? "Thermal"
+              : "Pressure" in study.fields
+                ? "Flow"
+                : "Mesh";
+      label.textContent = `${kind} · ${study.operation_id}${study.measurements.provisional ? " · Live (provisional)" : ""}`;
+      label.title = `${study.execution_id}\n${this.qualification(study)}`;
+      const active =
+        study.execution_id === this.current?.execution_id &&
+        study.operation_id === this.current.operation_id;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = active ? "Stop" : "Run";
+      button.setAttribute(
+        "aria-label",
+        `${active ? "Stop" : "Run"} ${kind.toLowerCase()} simulation ${study.operation_id}`,
+      );
+      button.onclick = () => {
+        if (active) {
+          this.reset();
+          this.message.textContent = "";
+          this.renderList();
+        } else void this.choose(study);
+      };
+      row.append(label, button);
+      this.list.append(row);
+    }
+  }
+  private async choose(study: Study): Promise<void> {
     this.reset();
-    this.current =
-      this.studies.find((study) => `${study.execution_id}/${study.operation_id}` === chosen) ??
-      null;
-    this.timeline.value = "0";
-    this.field.replaceChildren();
-    this.component.replaceChildren();
-    if (!this.current) return;
+    this.current = study;
+    this.renderList();
     for (const part of this.model()?.children ?? []) {
       part.updateMatrix();
       this.originals.set(part, { matrix: part.matrix.clone(), visible: part.visible });
@@ -417,6 +393,7 @@ export class SimulationViewer {
       await this.showFrame(0);
     else
       this.message.textContent = "Meshing / solving · waiting for the first complete native frame";
+    if (this.current === study) this.setPlaying(true);
   }
   private async showFrame(index: number): Promise<void> {
     const study = this.current;
@@ -462,7 +439,7 @@ export class SimulationViewer {
             this.samples.some((sample, i) => i > 0 && sample.time_s <= this.samples[i - 1]!.time_s)
           )
             throw new Error("Motion sample times are invalid");
-          this.timeline.max = String(this.samples.length - 1);
+          this.lastFrame = this.samples.length - 1;
           this.motionFrame(index);
           return;
         }
@@ -471,36 +448,29 @@ export class SimulationViewer {
         this.cache.set(index, surface);
       }
       this.surface = surface;
-      this.field.disabled = false;
-      this.component.disabled = false;
-      this.scale.disabled = !surface.fields.DISP;
-      this.section.disabled = false;
-      this.timeline.max = String(Math.max(0, study.frames.length - 1));
-      this.timeline.value = String(index);
-      this.timeline.disabled = Number(this.timeline.max) === 0;
-      this.play.disabled = this.timeline.disabled;
-      const previous = this.field.value;
-      this.field.replaceChildren();
-      for (const name of Object.keys(surface.fields)) this.field.add(new Option(name, name));
-      if (surface.fields[previous]) this.field.value = previous;
-      this.components();
+      this.lastFrame = Math.max(0, study.frames.length - 1);
+      this.frameIndex = index;
+      if (!surface.fields[this.fieldName])
+        this.fieldName =
+          ["STRESS", "NDTEMP", "Pressure", "DISP"].find((name) => surface.fields[name]) ??
+          Object.keys(surface.fields)[0] ??
+          "";
+      this.componentIndex = (surface.fields[this.fieldName]?.components ?? 1) > 1 ? -1 : 0;
       this.draw();
       this.timeLabel(study.frames[index]?.time ?? 0);
-      this.message.textContent = this.qualification(study);
+      this.message.textContent = "";
     } catch (error) {
       if (generation === this.generation) {
         this.setPlaying(false);
-        this.message.textContent = error instanceof Error ? error.message : "Result unavailable";
+        this.resultError = error instanceof Error ? error.message : "Result unavailable";
+        this.message.textContent = this.resultError;
       }
     } finally {
       if (request === this.frameRequest) this.loading = false;
     }
   }
   private timeLabel(time: number): void {
-    const unit =
-      this.current?.kind === "motion" ? "s" : String(this.current?.measurements.time_unit ?? "s");
-    this.panel.querySelector("[data-time-label]")!.textContent =
-      `${unit === "load_factor" ? "Load factor" : "t"} = ${time.toPrecision(5)} ${unit === "load_factor" ? "" : unit} · sample ${Number(this.timeline.value) + 1} / ${Number(this.timeline.max) + 1}`;
+    this.panel.dataset.time = String(time);
   }
   private motionFrame(index: number, fraction = 0): void {
     const sample = this.samples[index];
@@ -519,31 +489,10 @@ export class SimulationViewer {
       transform.decompose(part.position, part.quaternion, part.scale);
       part.updateMatrixWorld(true);
     }
-    this.timeline.value = String(index);
-    this.timeline.disabled = this.samples.length < 2;
-    this.play.disabled = this.timeline.disabled;
+    this.frameIndex = index;
     const nextTime = this.samples[index + 1]?.time_s ?? sample.time_s;
     this.timeLabel(sample.time_s + (nextTime - sample.time_s) * fraction);
-    if (this.current) this.message.textContent = this.qualification(this.current);
-  }
-  private components(): void {
-    const old = this.component.value;
-    this.component.replaceChildren();
-    const field = this.surface?.fields[this.field.value];
-    this.vectors.disabled = field?.components !== 3;
-    if (!field) return;
-    if (field.components > 1) this.component.add(new Option("Magnitude", "-1"));
-    const meta = this.current?.fields[this.field.value];
-    const names = record(meta) && Array.isArray(meta.component_names) ? meta.component_names : [];
-    for (let i = 0; i < field.components; i++)
-      this.component.add(
-        new Option(
-          String(names[i] ?? (field.components === 1 ? "Value" : `Component ${i + 1}`)),
-          String(i),
-        ),
-      );
-    if (Array.from(this.component.options).some((option) => option.value === old))
-      this.component.value = old;
+    this.message.textContent = "";
   }
   private draw(): void {
     const surface = this.surface;
@@ -552,18 +501,11 @@ export class SimulationViewer {
     const root = new THREE.Group();
     const geometry = new THREE.BufferGeometry();
     const positions = new Float32Array(surface.positions);
-    const displacement = surface.fields.DISP;
-    const scale = Math.max(0, Math.min(10000, Number(this.scale.value) || 0));
-    if (displacement && displacement.components >= 3)
-      for (let i = 0; i < positions.length; i++)
-        positions[i] =
-          positions[i]! +
-          displacement.values[Math.floor(i / 3) * displacement.components + (i % 3)]! * scale;
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     geometry.setIndex(surface.triangles);
     geometry.computeVertexNormals();
-    const field = surface.fields[this.field.value];
-    const component = Number(this.component.value);
+    const field = surface.fields[this.fieldName];
+    const component = this.componentIndex;
     let low = Infinity;
     let high = -Infinity;
     if (field) {
@@ -586,66 +528,45 @@ export class SimulationViewer {
       }
       geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
     }
-    geometry.computeBoundingBox();
-    const bounds = geometry.boundingBox!;
-    const plane = new THREE.Plane(
-      new THREE.Vector3(-1, 0, 0),
-      bounds.getCenter(new THREE.Vector3()).x,
-    );
     const material = new THREE.MeshStandardMaterial({
       color: field ? 0xffffff : 0x9faab7,
       vertexColors: !!field,
       metalness: 0,
       roughness: 0.75,
       side: THREE.DoubleSide,
-      clippingPlanes: this.section.checked ? [plane] : [],
     });
     root.add(new THREE.Mesh(geometry, material));
-    if (this.vectors.checked && field?.components === 3) {
-      const stride = Math.max(1, Math.ceil(positions.length / 3 / 160));
-      const length = bounds.getSize(new THREE.Vector3()).length() * 0.05;
-      for (let i = 0; i < positions.length / 3; i += stride) {
-        const direction = new THREE.Vector3().fromArray(field.values, i * 3);
-        if (!direction.lengthSq()) continue;
-        const origin = new THREE.Vector3().fromArray(positions, i * 3);
-        if (this.section.checked && plane.distanceToPoint(origin) < 0) continue;
-        root.add(
-          new THREE.ArrowHelper(
-            direction.normalize(),
-            origin,
-            length,
-            0x243f68,
-            length * 0.25,
-            length * 0.12,
-          ),
-        );
-      }
-    }
     for (const [part, original] of this.originals)
       part.visible = part.name === this.current.object_id ? false : original.visible;
     this.scene.add(root);
     this.overlay = root;
-    const meta = this.current.fields[this.field.value];
+    const meta = this.current.fields[this.fieldName];
     const unit = record(meta) && typeof meta.unit === "string" ? meta.unit : "unit not recorded";
-    this.legend.textContent = field
-      ? `${this.field.value} · ${unit}\n${low.toPrecision(4)} — ${high.toPrecision(4)}\nSurface range · per frame${scale && displacement ? ` · deformation ×${scale}` : ""}`
+    this.panel.dataset.result = field
+      ? `${this.fieldName} · ${component === -1 ? "magnitude · " : ""}${unit} · ${low.toPrecision(4)} — ${high.toPrecision(4)}`
       : "Solver mesh";
+    const key = `${this.current.execution_id}/${this.current.operation_id}`;
+    const row = Array.from(this.list.querySelectorAll("li")).find(
+      (item) => item.dataset.simulation === key,
+    );
+    const label = row?.querySelector("span");
+    if (label)
+      label.title = `${this.current.execution_id}\n${this.qualification(this.current)}\n${this.panel.dataset.result}`;
   }
   private setPlaying(value: boolean): void {
-    this.playing = value && Number(this.timeline.max) > 0;
-    this.play.textContent = this.playing ? "Pause" : "Play";
+    this.playing = value && this.lastFrame > 0;
     this.elapsed = 0;
     this.previous = performance.now();
-    this.motionTime = this.samples[Number(this.timeline.value)]?.time_s ?? 0;
-    if (value && Number(this.timeline.value) === Number(this.timeline.max)) {
-      this.timeline.value = "0";
+    this.motionTime = this.samples[this.frameIndex]?.time_s ?? 0;
+    if (value && this.lastFrame > 0 && this.frameIndex === this.lastFrame) {
+      this.frameIndex = 0;
       this.motionTime = 0;
       void this.showFrame(0);
     }
   }
   tick(now: number): void {
     if (!this.playing || this.loading || !this.current) return;
-    const delta = ((now - this.previous) / 1000) * Number(this.speed.value);
+    const delta = (now - this.previous) / 1000;
     this.elapsed += delta;
     this.previous = now;
     if (this.current.kind === "motion") {
@@ -664,7 +585,7 @@ export class SimulationViewer {
       this.motionFrame(index, (this.motionTime - first.time_s) / (next.time_s - first.time_s));
       return;
     }
-    const index = Number(this.timeline.value);
+    const index = this.frameIndex;
     const times = this.current.frames.map((frame) => frame.time);
     const next = index + 1;
     if (next >= times.length) {

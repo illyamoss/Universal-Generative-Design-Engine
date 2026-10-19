@@ -30,15 +30,16 @@ borderless glass interface follows the system light/dark theme automatically. Th
 
 ### Simulation in the viewer
 
-Open **Simulation** to see stress, displacement, temperature, pressure, velocity and other
-recorded fields on the model. Choose a component, inspect its units and colour range, or
-use **Display options** for exaggerated deformation, vector arrows and a cutaway.
-Use **Play**, playback speed and the time slider for retained dynamic/thermal/flow frames
-and mechanism motion. Choose **Design geometry** to restore the original model.
+Open **Simulation** for a list of saved simulations. **Run** displays a static result or
+plays recorded dynamic/thermal/flow frames and mechanism motion. **Stop** restores the
+original model. The viewer chooses the result channel automatically; units, ranges and
+qualification remain available by hovering the simulation name. Run plays retained
+results; new solver analyses are configured and submitted through MCP.
 
 New analyses open the panel automatically. Complete native field frames update during a
-solve without reloading the page or moving the camera. These are labeled **LIVE / provisional**;
-accepted results replace them after publication. Meshing and short solves may finish before
+solve while the live row is active, without reloading the page or moving the camera.
+These rows are labeled **Live (provisional)**; published results appear in the list.
+Meshing and short solves may finish before
 an intermediate frame is available. Update speed depends on solver output and computation;
 the viewer does not make expensive simulations compute in real time. Old studies without
 retained increments show their final state. Run `./start.sh --analysis` to start the analysis
