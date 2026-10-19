@@ -39,6 +39,8 @@ def build_app(data_root: Path | None = None) -> FastAPI:
             "Model through MCP only: no computer use, browser automation/screenshots, source/tests "
             "or local geometry scripts. Use engine_snapshot; on failure report it and use measurements. "
             "Opening the viewer URL once is allowed. Exempt explicit engine/UI development. "
+            "New project: call engine_initialize_workspace first; immediately send its viewer_url "
+            "as a clickable link before modeling/discovery. Never reuse the open workspace for a new project. "
             "Small edit: resolve current project context, part and parameter; atomic edit; relevant "
             "measurement; finish. New design: brief plan; coherent batches with named references; "
             "milestone checks and an overall snapshot. Extra views/corrections need a concrete issue. "
@@ -76,8 +78,12 @@ def build_app(data_root: Path | None = None) -> FastAPI:
     def engine_initialize_workspace(
         idempotency_key: str, name: str = "Untitled workspace"
     ) -> dict[str, Any]:
-        """Create an empty design workspace with a main revision."""
-        return engine.create_workspace(idempotency_key, name)
+        """Start a new named project; send its viewer_url immediately before modeling."""
+        workspace = engine.create_workspace(idempotency_key, name)
+        viewer_base = os.environ.get(
+            "UGDE_VIEWER_URL", f"http://127.0.0.1:{os.environ.get('UGDE_VIEWER_PORT', '5173')}"
+        ).rstrip("/")
+        return {**workspace, "viewer_url": f"{viewer_base}/#{workspace['workspace_id']}"}
 
     @mcp.tool()
     def engine_execute(request: ExecuteRequest) -> dict[str, Any]:

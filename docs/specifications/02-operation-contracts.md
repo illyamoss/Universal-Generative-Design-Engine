@@ -132,3 +132,13 @@ Keep only one enabled client connection per engine endpoint. Restart the backend
 instruction changes and reconnect the MCP client to receive initialization guidance.
 Instructions do not revoke host tools or set model reasoning effort; speed improvements
 require measured modeling runs and are not inferred from these configuration changes.
+
+### New-project entry point
+
+For a new-project request, MCP guidance requires `engine_initialize_workspace` as the first
+tool call and an immediate user-visible clickable `viewer_url` before modeling or extended
+discovery. The current viewer tab is never reused implicitly. The initialization result
+adds `viewer_url` without changing workspace creation/idempotency. Its base is configured
+by `UGDE_VIEWER_URL`, or defaults to `http://127.0.0.1:<UGDE_VIEWER_PORT>` (port 5173).
+A configured path prefix is preserved and trailing slashes normalized. This is a link,
+not a browser-open side effect. Existing-project edits still resolve explicit context.

@@ -40,7 +40,9 @@ checks, reference cases or required confidence level].
 Deliverables: [STEP/STL/3MF/GLB/hybrid package, drawings or technical images,
 analysis report, candidate comparison and preview views].
 
-Work in a new design alternative. Discover qualified capabilities first. Build the
+For a new project, first create a named workspace and send me its viewer_url immediately.
+For an existing project, use an explicitly named workspace/alternative. Reuse known live
+schemas; discover capabilities only when needed. Build the
 simplest viable candidate, inspect it, then iterate within the stated budget.
 Keep every result tied to its exact revision. Report passed, failed, not_evaluated
 and unsupported requirements separately. Do not promote or label a design ready

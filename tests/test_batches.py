@@ -430,7 +430,10 @@ def test_runtime_representation_error_is_atomic(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("occ_worker")
-def test_mcp_and_http_batch_contracts_and_alias_guards(tmp_path: Path) -> None:
+def test_mcp_and_http_batch_contracts_and_alias_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UGDE_VIEWER_URL", "https://viewer.example.test/studio/")
     with TestClient(build_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
         headers = {"Accept": "application/json, text/event-stream"}
         initialized = client.post(
@@ -453,6 +456,8 @@ def test_mcp_and_http_batch_contracts_and_alias_guards(tmp_path: Path) -> None:
         assert "engine_snapshot" in instructions
         assert "Small edit:" in instructions
         assert "expected revision" in instructions
+        assert "engine_initialize_workspace first" in instructions
+        assert "immediately send its viewer_url" in instructions
 
         headers["Mcp-Session-Id"] = initialized.headers["mcp-session-id"]
         headers["Mcp-Protocol-Version"] = initialized.json()["result"]["protocolVersion"]
@@ -483,6 +488,8 @@ def test_mcp_and_http_batch_contracts_and_alias_guards(tmp_path: Path) -> None:
 
         ws = call("engine_initialize_workspace", {"idempotency_key": "start"})
         wid, revision = ws["workspace_id"], ws["result_revision"]
+        assert ws["viewer_url"] == f"https://viewer.example.test/studio/#{wid}"
+        assert call("engine_initialize_workspace", {"idempotency_key": "start"}) == ws
         request = batch(wid, revision, "drill", plate_steps()).model_dump(mode="json")
         caps = call("engine_get_capabilities", {})
         assert caps["geometry.cad_box"]["limits"]["batch_operations"] == 16
