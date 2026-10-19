@@ -184,7 +184,7 @@ test("minimal dock, selection card and reversible keyboard isolation", async ({
   const full = await page.locator("#canvas").boundingBox();
   await page.getByRole("button", { name: "Model", exact: true }).click();
   const docked = await page.locator("#canvas").boundingBox();
-  expect(docked!.x).toBeGreaterThan(full!.x + 200);
+  expect(docked).toEqual(full);
   await page.getByRole("treeitem", { name: "Front-left arm" }).click();
   await expect(page.locator("#selection-card")).toBeVisible();
   await expect(page.locator("#selection-summary")).toContainText("20 × 10 × 5 mm");

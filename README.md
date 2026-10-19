@@ -28,6 +28,25 @@ selection or design, `C` isolates the selected part, `X` toggles X-ray, `Escape`
 and `?` opens keyboard and mouse help. Model and History open as floating side panels; the
 light/dark preference is available in the header.
 
+### Simulation in the viewer
+
+Open **Simulation** to see stress, displacement, temperature, pressure, velocity and other
+recorded fields on the model. Choose a component, inspect its units and colour range, or
+use **Display options** for exaggerated deformation, vector arrows and a cutaway.
+Use **Play**, playback speed and the time slider for retained dynamic/thermal/flow frames
+and mechanism motion. Choose **Design geometry** to restore the original model.
+
+New analyses open the panel automatically. Complete native field frames update during a
+solve without reloading the page or moving the camera. These are labeled **LIVE / provisional**;
+accepted results replace them after publication. Meshing and short solves may finish before
+an intermediate frame is available. Update speed depends on solver output and computation;
+the viewer does not make expensive simulations compute in real time. Old studies without
+retained increments show their final state. Run `./start.sh --analysis` to start the analysis
+services alongside the app; native solver and rendering dependencies must be provisioned.
+
+Fields remain pinned to their source revision. Displaying a result does not certify its
+convergence, physical accuracy or mesh adequacy. See the [simulation viewer contract](docs/specifications/39-simulation-viewer.md).
+
 ## What the system does
 
 Projects are workspaces with named parts, groups, instances, appearance metadata, and

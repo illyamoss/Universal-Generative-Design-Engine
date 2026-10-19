@@ -484,6 +484,31 @@ def build_app(data_root: Path | None = None) -> FastAPI:
             )
         return result
 
+    @app.get("/api/workspaces/{workspace_id}/revisions/{revision_id}/simulations")
+    def get_simulations(workspace_id: str, revision_id: str) -> dict[str, Any]:
+        try:
+            return engine.simulation_results(workspace_id, revision_id)
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=404, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
+
+    @app.get(
+        "/api/workspaces/{workspace_id}/revisions/{revision_id}/simulations/{execution_id}/{operation_id}"
+    )
+    def get_simulation_frame(
+        workspace_id: str, revision_id: str, execution_id: str, operation_id: str, frame: int = 0
+    ) -> dict[str, Any]:
+        try:
+            return engine.simulation_frame(
+                workspace_id, revision_id, execution_id, operation_id, frame
+            )
+        except EngineError as exc:
+            raise HTTPException(
+                status_code=404 if exc.code == "not_found" else 422,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from exc
+
     @app.get("/api/workspaces/{workspace_id}/context")
     def get_project_context(workspace_id: str, context_id: str | None = None) -> dict[str, Any]:
         return project_http(engine_get_project_context(workspace_id, context_id))

@@ -190,6 +190,17 @@ def test_native_implicit_dynamics_initial_velocity_wave(tmp_path):
     args["displacements"] = args["displacements"][:1]
     args["dynamics"] = {"time_step_s": 0.0001, "time_steps": 20, "initial_velocity_m_s": [1, 0, 0]}
     evidence, package = analyze(engine, workspace, revision, args)
+    studies = engine.simulation_results(workspace, revision)["studies"]
+    assert len(studies[0]["frames"]) == 20
+    first = engine.simulation_frame(
+        workspace, revision, studies[0]["execution_id"], studies[0]["operation_id"], 0
+    )
+    last = engine.simulation_frame(
+        workspace, revision, studies[0]["execution_id"], studies[0]["operation_id"], 19
+    )
+    assert first["time"] == pytest.approx(0.0001)
+    assert last["time"] == pytest.approx(0.002)
+    assert max(first["fields"]["DISP"]["values"]) < max(last["fields"]["DISP"]["values"])
     # c=sqrt(E/rho)=31.62 m/s; clamp wave has not reached free end at t=.002s.
     assert evidence["fields"]["DISP"]["maximum"][0] == pytest.approx(0.002, rel=0.04)
     assert evidence["solution_adequacy"] == "not_evaluated"

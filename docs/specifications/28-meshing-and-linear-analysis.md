@@ -196,3 +196,5 @@ refinement, balance, recovery and branch qualification is recorded in
 [29](29-analysis-verification.md).
 The Linux CI pipeline is configured as a required native qualification job; its remote
 result is not implied by local tests.
+
+Native field presentation and default retention of CalculiX increments follow [39](39-simulation-viewer.md).

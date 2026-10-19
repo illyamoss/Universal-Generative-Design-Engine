@@ -8,11 +8,104 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import gmsh
 import meshio
 import numpy as np
+
+
+def run_with_preview(command, *, mesh=None, structural=True, arguments=None, **options):
+    """Publish atomic, explicitly provisional native frames while the solver runs."""
+    stopped = threading.Event()
+    arguments = arguments or {}
+
+    last_signature = None
+
+    def publish():
+        nonlocal last_signature
+        try:
+            if mesh is not None:
+                source = Path("analysis.frd")
+                signature = (str(source), source.stat().st_size, source.stat().st_mtime_ns)
+                if signature == last_signature:
+                    return
+                frames = {}
+                fields, _ = read_frd(Path("analysis.frd"), len(mesh.points), frames)
+                required = {"DISP", "STRESS", "FORC"} if structural else {"NDTEMP", "FLUX"}
+                if not required <= fields.keys() or not frames:
+                    return
+                native_time = max(frames)
+                data = meshio.Mesh(mesh.points, mesh.cells, point_data=frames[native_time])
+                if not required <= data.point_data.keys():
+                    return
+            else:
+                paths = list(Path(".").glob("flow*.vtk"))
+                if not paths:
+                    return
+                path = max(paths, key=lambda item: item.stat().st_mtime_ns)
+                signature = (str(path), path.stat().st_size, path.stat().st_mtime_ns)
+                if signature == last_signature:
+                    return
+                data = meshio.read(path)
+                if not {"Pressure", "Velocity"} <= data.point_data.keys():
+                    return
+                transient = arguments.get("transient")
+                native_time = (
+                    (int(path.stem.rsplit("_", 1)[1]) + 1) * transient["time_step_s"]
+                    if transient
+                    else 0
+                )
+            if not np.isfinite(data.points).all() or any(
+                not np.isfinite(values).all() for values in data.point_data.values()
+            ):
+                return
+            meshio.write(".live.vtu", data)
+            Path(".live.vtu").replace("live.vtu")
+            units = {
+                "DISP": "m",
+                "STRESS": "Pa",
+                "FORC": "N",
+                "NDTEMP": "K",
+                "FLUX": "W/m²",
+                "Pressure": "Pa",
+                "Velocity": "m/s",
+            }
+            metadata = {
+                "time": native_time,
+                "version": time.time_ns(),
+                "time_unit": "s"
+                if mesh is None
+                or arguments.get("dynamics")
+                or arguments.get("nonlinear")
+                or (arguments.get("thermal") or {}).get("transient")
+                else "load_factor",
+                "fields": {
+                    name: {"unit": units.get(name, "unit not recorded")} for name in data.point_data
+                },
+            }
+            Path(".live.json").write_text(json.dumps(metadata))
+            Path(".live.json").replace("live.json")
+            last_signature = signature
+        except (ValueError, OSError, KeyError, IndexError, SystemExit):
+            # A native writer may still be completing a frame. Keep the previous
+            # complete preview; none of these files become accepted evidence.
+            return
+
+    def monitor():
+        while not stopped.wait(1):
+            publish()
+
+    thread = threading.Thread(target=monitor, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run(command, **options)
+        return result
+    finally:
+        stopped.set()
+        thread.join(timeout=5)
 
 
 def balance_evidence(values, unit, verification):
@@ -875,8 +968,15 @@ def solve(mesh, arguments, structural):
     deck += "*END STEP\n"
     Path("analysis.inp").write_text(deck)
     try:
-        process = subprocess.run(
-            ["ccx", "-i", "analysis"], text=True, capture_output=True, timeout=150, check=False
+        process = run_with_preview(
+            ["ccx", "-i", "analysis"],
+            mesh=mesh,
+            structural=structural,
+            arguments=arguments,
+            text=True,
+            capture_output=True,
+            timeout=150,
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         stdout, stderr = exc.stdout or b"", exc.stderr or b""
@@ -1040,20 +1140,21 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
             )
         )
     )
+    preview_frequency = min(50, arguments["maximum_iterations"])
     if turbulence_model != "none" and transient:
-        volume_frequency = 1 if records_all_time_samples else transient["time_steps"]
+        volume_frequency = 1 if records_all_time_samples else min(50, transient["time_steps"])
         output_frequency = f"( {volume_frequency}, 1, 1 )"
         output_files = "( PARAVIEW_ASCII, SURFACE_PARAVIEW_ASCII, CSV )"
     elif turbulence_model != "none":
-        output_frequency = f"( {arguments['maximum_iterations']}, {arguments['maximum_iterations']}, {arguments['maximum_iterations']} )"
+        output_frequency = f"( {preview_frequency}, {arguments['maximum_iterations']}, {arguments['maximum_iterations']} )"
         output_files = "( PARAVIEW_ASCII, SURFACE_PARAVIEW_ASCII, CSV )"
     else:
         output_frequency = str(
-            arguments["maximum_iterations"]
+            (arguments["maximum_iterations"] if adjoint_ready else preview_frequency)
             if not transient
             else 1
             if records_all_time_samples
-            else transient["time_steps"]
+            else min(50, transient["time_steps"])
         )
         output_files = (
             "( RESTART, PARAVIEW_ASCII, CSV )" if adjoint_ready else "( PARAVIEW_ASCII, CSV )"
@@ -1149,8 +1250,9 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
     config = "\n".join(configuration) + "\n"
     Path("analysis.cfg").write_text(config)
     try:
-        process = subprocess.run(
+        process = run_with_preview(
             ["SU2_CFD", "analysis.cfg"],
+            arguments=arguments,
             text=True,
             capture_output=True,
             timeout=arguments.get("solver_timeout_seconds", 150),
@@ -1440,6 +1542,15 @@ def solve_fluid(arguments, *, adjoint_ready=False, wall_coefficients=False):
         "wall_resolution": wall_resolution_evidence,
         "step_final_log10_residuals": step_residuals,
         "conservation": conservation,
+        "increment_field_history": [
+            {
+                "time": (int(path.stem.removeprefix("flow_")) + 1) * transient["time_step_s"],
+                "artifact": str(path),
+            }
+            for path in written_flow_paths
+        ]
+        if transient
+        else [],
         "flow_regime": "transient" if transient else "steady",
         "turbulence_model": arguments["turbulence_model"],
         "time_steps_completed": time_steps_completed,

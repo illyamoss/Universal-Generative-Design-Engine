@@ -411,6 +411,10 @@ def test_closed_loop_four_bar_dynamics_and_revision_pinned_motion_evidence(
     artifact_id = evidence["artifact_id"]
     assert engine.artifact_media_type(workspace, artifact_id) == "application/json"
     trajectory = json.loads(engine.artifact(workspace, artifact_id).read_text(encoding="utf-8"))
+    studies = engine.simulation_results(workspace, pinned_revision)["studies"]
+    assert studies[0]["kind"] == "motion"
+    viewed = engine.simulation_frame(workspace, pinned_revision, result["execution_id"], "motion")
+    assert viewed == trajectory
     assert trajectory["source_revision"] == pinned_revision
     assert trajectory["simulation"]["constraint_status"] == "pass"
     samples = trajectory["simulation"]["samples"]

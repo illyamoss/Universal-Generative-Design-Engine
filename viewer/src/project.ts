@@ -226,6 +226,9 @@ export class ProjectBrowser {
     }
     document.querySelector("#model-trigger")!.setAttribute("aria-expanded", String(open));
     if (open) {
+      const simulation = document.querySelector<HTMLElement>("#simulation-panel");
+      if (simulation) simulation.hidden = true;
+      document.querySelector("#simulation-trigger")?.setAttribute("aria-expanded", "false");
       document.querySelector<HTMLElement>("#history-panel")!.hidden = true;
       document.querySelector("#history-trigger")!.setAttribute("aria-expanded", "false");
     }

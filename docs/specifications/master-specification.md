@@ -1,6 +1,6 @@
 # Universal Generative Design Engine
 
-Revision 0.8 · 2026-10-19 · Implementation specification; capabilities remain unverified until tested.
+Revision 0.9 · 2026-10-19 · Implementation specification; capabilities remain unverified until tested.
 
 Implementation follows [engineering standards](../engineering-standards.md); repository agents also follow [AGENTS.md](../../AGENTS.md).
 
@@ -39,6 +39,8 @@ Retain precision and freeform engineering geometry, primitives, sweeps, lofts, a
 Start with one application, isolated native worker processes, SQLite metadata, and filesystem artifacts on a single host. Redis is a broker/cache. Use Linux worker containers and pin library/build versions. Browser assets use HTTP; MCP uses the same application services through the official SDK. Add hosted access control only when deploying beyond the local user. No microservices, custom plugin framework, or generic distributed workflow platform. Imported assets must not execute embedded scripts.
 
 The project structure and scoped MCP focus contract is [37](37-project-structure-and-context.md).
+Interactive field results, provisional live previews and motion playback follow
+[simulation viewer](39-simulation-viewer.md).
 Runtime readiness, full-cycle motion and modeling corrections follow
 [engineering workflow reliability](38-engineering-workflow-reliability.md).
 
@@ -120,7 +122,7 @@ Process success, convergence, mesh adequacy, temporal adequacy and requirement s
 
 PyVista/VTK supplies technical snapshots with absolute camera/framing settings, sections, clipping, isolation, transparency and feature annotations. Return MCP image content plus revision/camera metadata. Use canonical scene adapters and a tested headless backend. The external agent controls bounded inspect → measure → modify loops. Technical presentation records camera, units, resolution and backend version.
 
-The full-screen Three.js viewer is a view-only real-time preview of the same revision, with orbital controls, technical appearance, a neutral gray environment, ground grid and soft contact shadows. Compact project, model and revision navigation accompanies a light/dark toggle; part selection shares explicit context with MCP; revision and load/error feedback remain unobtrusive. Inspection, clipping and engineering fields are accessed through revision-pinned API/MCP artifacts. GLB custom attributes use underscore semantics such as `_STRESS`; field artifacts retain scalar quantities with units, normalization and load-case metadata. Invalid/stale/missing fields look distinct from low values. Qualify the 60 FPS target against a declared hardware/scene budget.
+The full-screen Three.js viewer is a view-only real-time preview of the same revision, with orbital controls, technical appearance, a neutral gray environment, ground grid and soft contact shadows. Compact project, model and revision navigation accompanies a light/dark toggle; part selection shares explicit context with MCP; revision and load/error feedback remain unobtrusive. Inspection and engineering fields retain revision-pinned API/MCP artifacts; the Simulation panel presents native fields, retained time frames and motion directly, with provisional updates during native solving. See [39](39-simulation-viewer.md). GLB custom attributes use underscore semantics such as `_STRESS`; field artifacts retain scalar quantities with units, normalization and load-case metadata. Invalid/stale/missing fields look distinct from low values. Qualify the 60 FPS target against a declared hardware/scene budget.
 
 Manufacturing checks use named FDM, SLA, SLS, metal powder-bed fusion or CNC profiles and Trimesh geometry queries. Minimum-wall and cutter-access checks report sample coverage; overhang thresholds are declared profile rules, not universal guarantees. Results state measurements, affected regions, methods and limitations.
 

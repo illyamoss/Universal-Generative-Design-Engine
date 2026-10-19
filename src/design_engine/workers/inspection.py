@@ -13,6 +13,37 @@ def main() -> None:
     import vtk  # type: ignore[import-untyped]  # VTK bindings have no typed package marker.
 
     request = json.load(sys.stdin)
+    if request["name"] == "viewer.result_surface":
+        grid = pv.read(request["result_path"])
+        if grid.n_cells > 100000 or grid.n_points > 250000 or not np.isfinite(grid.points).all():
+            raise ValueError("Result exceeds the native mesh visualization budget")
+        surface = grid.extract_surface().triangulate()
+        fields = {}
+        for name, values in surface.point_data.items():
+            data = np.asarray(values)
+            if (
+                name.startswith("vtk")
+                or data.dtype.kind not in "fiu"
+                or not np.isfinite(data).all()
+            ):
+                continue
+            fields[name] = {
+                "components": 1 if data.ndim == 1 else data.shape[1],
+                "values": data.reshape(-1).tolist(),
+            }
+        print(
+            json.dumps(
+                {
+                    "backend": "pyvista",
+                    "coordinate_unit": "m",
+                    "positions": surface.points.reshape(-1).tolist(),
+                    "triangles": surface.faces.reshape(-1, 4)[:, 1:].reshape(-1).tolist(),
+                    "fields": fields,
+                },
+                allow_nan=False,
+            )
+        )
+        return
     arguments = request["arguments"]
     meshes = []
     triangles = 0

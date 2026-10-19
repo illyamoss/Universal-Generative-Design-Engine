@@ -73,8 +73,8 @@ test("keeps the viewport clear within the minimal shell on narrow screens", asyn
   await expect(page.getByRole("button", { name: /X-ray/i })).toHaveCount(0);
   const canvas = await page.locator("#canvas").boundingBox();
   expect(canvas?.width).toBe(390);
-  expect(canvas?.height).toBe(750);
-  expect(canvas?.y).toBe(64);
+  expect(canvas?.height).toBe(844);
+  expect(canvas?.y).toBe(0);
 });
 
 test("X toggles X-ray without adding an on-screen control", async ({ page, request }) => {

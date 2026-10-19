@@ -435,7 +435,7 @@ class StructuralArguments(MeshArguments):
     load_amplitude: LoadAmplitude | None = None
     displacement_amplitude: LoadAmplitude | None = None
     output_every_n_increments: int = Field(default=1, ge=1)
-    retain_increment_fields: bool = False
+    retain_increment_fields: bool = True
     displacements: list[Displacement] = Field(min_length=1, max_length=32)
     forces: list[NodalForce] = Field(default_factory=list, max_length=32)
 

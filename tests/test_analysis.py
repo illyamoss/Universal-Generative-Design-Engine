@@ -203,6 +203,11 @@ def test_axial_bar_stress_strain_reactions_and_refinement(tmp_path, size):
 
     grid = pv.read(engine.artifact(workspace, output["result_artifact_id"]))
     assert grid.bounds[1] == pytest.approx(0.1)
+    studies = engine.simulation_results(workspace, revision)["studies"]
+    assert studies[0]["fields"]["STRESS"]["unit"] == "Pa"
+    viewed = engine.simulation_frame(workspace, revision, result["execution_id"], "result")
+    assert viewed["coordinate_unit"] == "m"
+    assert max(viewed["fields"]["DISP"]["values"]) == pytest.approx(0.0001, rel=1e-6)
     assert np.asarray(grid.point_data["DISP"])[:, 0] == pytest.approx(
         grid.points[:, 0] * 0.001, abs=2e-9
     )
@@ -379,6 +384,12 @@ def test_steady_bar_temperature_fourier_flux_and_refinement(tmp_path, size):
     assert result["status"] == "succeeded", result
     output = result["outputs"]["result"]
     evidence = output["measurements"]
+    frame = engine.simulation_frame(
+        workspace, made["result_revision"], result["execution_id"], "result"
+    )
+    assert frame["fields"]["NDTEMP"]["components"] == 1
+    assert max(frame["fields"]["NDTEMP"]["values"]) == pytest.approx(400)
+
     assert evidence["fields"]["FLUX"]["minimum"][0] == pytest.approx(-20000, rel=3e-5)
     assert evidence["fields"]["FLUX"]["maximum"][0] == pytest.approx(-20000, rel=3e-5)
     assert evidence["region_nodal_load_sums"]["left"]["RFL"][0] == pytest.approx(-2, rel=1e-5)
@@ -719,6 +730,13 @@ def test_internal_flow_transient_time_domain(tmp_path, turbulence_model):
     assert evidence["turbulence_model"] == turbulence_model
     assert evidence["convergence"] == "time_domain_completed"
     assert evidence["time_steps_completed"] == 3
+    history = engine.simulation_results(workspace, made["result_revision"])["studies"][0]["frames"]
+    assert [frame["time"] for frame in history] == pytest.approx([0.001, 0.002, 0.003])
+    first_frame = engine.simulation_frame(
+        workspace, made["result_revision"], result["execution_id"], "result", 0
+    )
+    assert first_frame["time"] == pytest.approx(0.001)
+    assert {"Pressure", "Velocity"} <= first_frame["fields"].keys()
     assert evidence["physical_time_s"] == pytest.approx(0.003)
     configuration = engine.artifact(
         workspace, result["outputs"]["result"]["input_artifact_id"]
@@ -1653,7 +1671,7 @@ def test_smooth_inlet_branch_has_conservation_and_mesh_adequacy(tmp_path):
             # Integral of 2.25*(1-u^2)*(1-v^2) over the 10mm square = 1e-4 m^3/s.
             assert conservation["port_mass_flow_kg_s"]["inlet"] == pytest.approx(1e-4, rel=0.01)
             assert "MUSCL_FLOW= YES" in config
-            assert "OUTPUT_WRT_FREQ= 2500" in config
+            assert "OUTPUT_WRT_FREQ= 50" in config
             path = tmp_path / f"branch-level-{index}.vtu"
             path.write_bytes(package.read(prefix + "results.vtu"))
             grid = pv.read(path)
@@ -1716,3 +1734,44 @@ def test_native_inlet_profile_values_and_incompatible_wall_recovery(tmp_path, ha
             assert values[:, 4] == pytest.approx(expected, abs=1e-12)
             assert values[:, 5:] == pytest.approx(np.tile([1, 0, 0], (len(values), 1)))
     assert engine.workspace(workspace)["main_revision"] == made["result_revision"]
+
+
+@pytest.mark.usefixtures("native_python", "qualified_analysis")
+def test_live_su2_preview_appears_before_solver_completion(tmp_path):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    engine, workspace, revision = start(tmp_path)
+    made = box(engine, workspace, revision, "duct", [100, 10, 10])
+    identity = made["outputs"]["duct"]["object_id"]
+    revision = made["result_revision"]
+    args = internal_fluid(identity, size=5)
+    args["transient"] = {"time_step_s": 0.001, "time_steps": 100, "inner_iterations": 20}
+    args["solver_timeout_seconds"] = 60
+    req = request(workspace, revision, "analysis.fluid_internal", args, key="live-flow")
+    preview = None
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(engine.analyze, req)
+        while not future.done():
+            for study in engine.simulation_results(workspace, revision)["studies"]:
+                if study["measurements"].get("preview_available"):
+                    try:
+                        preview = engine.simulation_frame(
+                            workspace, revision, study["execution_id"], study["operation_id"]
+                        )
+                    except EngineError:
+                        continue  # Publication may win the race with this read.
+                    break
+            if preview:
+                break
+            time.sleep(0.1)
+        result = future.result(timeout=90)
+    assert result["status"] == "succeeded", result
+    assert preview is not None, "No complete native field was available while SU2 was running"
+    assert preview["provisional"] is True
+    assert {"Pressure", "Velocity"} <= preview["fields"].keys()
+    assert engine._live_simulations(workspace, revision) == []
+    assert all(
+        not row["measurements"].get("provisional")
+        for row in engine.simulation_results(workspace, revision)["studies"]
+    )

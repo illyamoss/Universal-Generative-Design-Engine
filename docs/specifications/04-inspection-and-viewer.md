@@ -66,3 +66,5 @@ Increase contrast between the light floor and its minor/major grid lines. Keep t
 ## Selection outline visibility (v16)
 
 Keep the original outline thickness (1.5), strength (3), visible-edge color (#3d7cad) and hidden-edge color (#8bb4d3). Use normal alpha blending for the light-theme outline instead of additive blending, which washes out against a light background. Retain additive blending for dark theme. Do not tint or replace part materials for selection. The selection card uses its neutral floating shadow without a border or colored inset accent.
+
+Interactive simulation fields, live provisional output and motion playback follow [39](39-simulation-viewer.md).

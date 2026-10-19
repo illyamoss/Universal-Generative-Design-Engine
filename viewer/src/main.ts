@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { SimulationViewer } from "./simulation";
 import { ProjectBrowser, parseModelTree } from "./project";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -73,6 +74,7 @@ const renderer = new THREE.WebGLRenderer({
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.localClippingEnabled = true;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(38, 1, 0.001, 1000);
 camera.position.set(0.05, -0.05, 0.05);
@@ -433,6 +435,11 @@ async function refreshRevisionHistory(): Promise<void> {
 }
 
 function setHistoryOpen(open: boolean): void {
+  if (open) {
+    const simulation = document.querySelector<HTMLElement>("#simulation-panel");
+    if (simulation) simulation.hidden = true;
+    document.querySelector("#simulation-trigger")?.setAttribute("aria-expanded", "false");
+  }
   if (open) browser.setOpen(false);
   historyPanel.hidden = !open;
   app!.classList.toggle("sidebar-open", open);
@@ -606,9 +613,11 @@ const viewportObserver = new ResizeObserver(resize);
 viewportObserver.observe(canvas);
 window.addEventListener("resize", resize);
 resize();
+const simulations = new SimulationViewer(scene, () => model);
 function animate() {
   frame = requestAnimationFrame(animate);
   controls.update();
+  simulations.tick(performance.now());
   studio.render();
 }
 animate();
@@ -703,6 +712,8 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
       if (selectionBounds.isEmpty())
         for (const part of model?.children ?? [])
           if (part.visible) selectionBounds.expandByObject(part);
+      const resultBounds = simulations.visibleBounds();
+      if (resultBounds) selectionBounds.union(resultBounds);
       const focusCenter = selectionBounds.isEmpty()
         ? center
         : selectionBounds.getCenter(new THREE.Vector3());
@@ -733,6 +744,7 @@ async function openWorkspace(workspaceId: string, requestedRevision?: string) {
       frameDesign();
     }
     activeRevision = revisionId;
+    simulations.context(workspaceId, revisionId);
     browser.load(workspaceId, revisionId, tree, followingMain);
     displayed = `Revision ${revisionId} · ${objects.length} ${objects.length === 1 ? "object" : "objects"}`;
     if (revisionId !== mainRevision) displayed += " · history";
@@ -749,6 +761,7 @@ window.addEventListener("pagehide", (event) => {
   if (event.persisted) return;
   pending?.abort();
   viewportObserver.disconnect();
+  simulations.dispose();
   xrayMode.dispose();
   cancelAnimationFrame(frame);
   if (model) disposeObject(model);

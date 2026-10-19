@@ -1,0 +1,3 @@
+extend = "../../ruff.toml"
+# The pinned analysis container uses Python 3.11, independently of the API runtime.
+target-version = "py311"

@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,8 +26,9 @@ from design_engine.adapters import inspection as inspection_adapter
 from design_engine.adapters import instances as instance_adapter
 from design_engine.adapters import openvdb as openvdb_adapter
 from design_engine.adapters import optimization as optimization_adapter
+from design_engine.adapters import result_view
 from design_engine.adapters import topology as topology_adapter
-from design_engine.adapters.job_store import JobStore
+from design_engine.adapters.job_store import LEASE_SECONDS, JobStore
 from design_engine.adapters.manifold import (
     BackendFailure,
     boolean_mesh,
@@ -454,6 +456,180 @@ class Engine:
                 (context_id, *values, token, time.time()),
             )
         return {"context_id": context_id, **selection.model_dump(), "selection_token": token}
+
+    def _live_simulations(self, workspace_id: str, revision_id: str) -> list[dict[str, Any]]:
+        values = []
+        for path in (self.root / "simulation-live").glob("exec_*.json"):
+            try:
+                value = json.loads(path.read_text())
+                if (
+                    value["workspace_id"] != workspace_id
+                    or value["source_revision"] != revision_id
+                    or time.time() - value["created"] > 3600
+                ):
+                    continue
+                os.kill(value["pid"], 0)
+                if value.get("job"):
+                    with self._connect() as connection:
+                        job = connection.execute(
+                            "SELECT state,token,updated_at FROM analysis_jobs WHERE id=? AND workspace_id=?",
+                            (value["job"][0], workspace_id),
+                        ).fetchone()
+                    if (
+                        job is None
+                        or job["state"] != "running"
+                        or job["token"] != value["job"][1]
+                        or time.time() - job["updated_at"] >= LEASE_SECONDS
+                    ):
+                        continue
+                previews = list(Path(value["directory"]).rglob("live.json"))
+                latest = (
+                    max(previews, key=lambda item: item.stat().st_mtime_ns) if previews else None
+                )
+                metadata = json.loads(latest.read_text()) if latest else {}
+                values.append(
+                    {
+                        **value,
+                        "preview": str(latest.with_suffix(".vtu")) if latest else None,
+                        "metadata": metadata,
+                    }
+                )
+            except OSError, ValueError, KeyError:
+                continue
+        return values
+
+    def simulation_results(self, workspace_id: str, revision_id: str) -> dict[str, Any]:
+        self.revision(workspace_id, revision_id)
+        studies = []
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT result FROM executions WHERE workspace_id=? AND json_extract(result, '$.source_revision')=? ORDER BY rowid DESC LIMIT 100",
+                (workspace_id, revision_id),
+            ).fetchall()
+            jobs = [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT id,state FROM analysis_jobs WHERE workspace_id=? AND source_revision=? ORDER BY created_at DESC LIMIT 20",
+                    (workspace_id, revision_id),
+                )
+            ]
+        for row in rows:
+            result = json.loads(row["result"])
+            if result.get("status") != "succeeded":
+                continue
+            for operation_id, output in result.get("outputs", {}).items():
+                motion = output.get("measurements", {}).get("dynamics_backend") == "projectchrono"
+                if (
+                    not motion
+                    and not output.get("result_artifact_id")
+                    and not output.get("mesh_view_artifact_id")
+                ):
+                    continue
+                studies.append(
+                    {
+                        "execution_id": result["execution_id"],
+                        "operation_id": operation_id,
+                        "kind": "motion" if motion else "field",
+                        "object_id": output.get("object_id"),
+                        "fields": output.get("measurements", {}).get("fields", {}),
+                        "measurements": output.get("measurements", {}),
+                        "frames": []
+                        if motion
+                        else [{"time": item["time"]} for item in result_view.frames(output)],
+                    }
+                )
+        for live in self._live_simulations(workspace_id, revision_id):
+            if any(study["execution_id"] == live["execution_id"] for study in studies):
+                continue
+            studies.insert(
+                0,
+                {
+                    "execution_id": live["execution_id"],
+                    "operation_id": live["operation_id"],
+                    "kind": "field",
+                    "object_id": live["object_id"],
+                    "fields": live["metadata"].get("fields", {}),
+                    "measurements": {
+                        "provisional": True,
+                        "preview_version": live["metadata"].get("version"),
+                        "preview_available": bool(live["preview"]),
+                        "time_unit": live["metadata"].get("time_unit", "s"),
+                    },
+                    "frames": [{"time": live["metadata"].get("time", 0)}],
+                },
+            )
+        return {
+            "workspace_id": workspace_id,
+            "source_revision": revision_id,
+            "studies": studies,
+            "jobs": jobs,
+        }
+
+    def simulation_frame(
+        self,
+        workspace_id: str,
+        revision_id: str,
+        execution_id: str,
+        operation_id: str,
+        frame: int = 0,
+    ) -> dict[str, Any]:
+        self.revision(workspace_id, revision_id)
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT result FROM executions WHERE workspace_id=? AND json_extract(result, '$.execution_id')=?",
+                (workspace_id, execution_id),
+            ).fetchone()
+        if row is None:
+            for live in self._live_simulations(workspace_id, revision_id):
+                if (
+                    live["execution_id"] == execution_id
+                    and live["operation_id"] == operation_id
+                    and live["preview"]
+                ):
+                    try:
+                        value = result_view.surface(Path(live["preview"]))
+                        return {
+                            **value,
+                            "workspace_id": workspace_id,
+                            "source_revision": revision_id,
+                            "time": live["metadata"].get("time", 0),
+                            "provisional": True,
+                        }
+                    except (OSError, ValueError, inspection_adapter.InspectionFailure) as exc:
+                        raise EngineError("backend_failure", "Native preview is not ready") from exc
+            raise EngineError("not_found", "Simulation execution not found or no native frame yet")
+        result = json.loads(row["result"])
+        if result.get("source_revision") != revision_id or result.get("status") != "succeeded":
+            raise EngineError(
+                "dependency_error", "Simulation does not belong to this accepted source revision"
+            )
+        output = result.get("outputs", {}).get(operation_id, {})
+        try:
+            if output.get("measurements", {}).get("dynamics_backend") == "projectchrono":
+                return result_view.motion(
+                    self.artifact(workspace_id, output["artifact_id"]), workspace_id, revision_id
+                )
+            history = result_view.frames(output)
+            if not 0 <= frame < len(history):
+                raise EngineError("invalid_input", "Simulation frame index is out of range")
+            member = history[frame]["member"]
+            if member:
+                value = result_view.archive_surface(
+                    self.artifact(workspace_id, output["package_artifact_id"]), member
+                )
+            else:
+                artifact = output.get("result_artifact_id") or output.get("mesh_view_artifact_id")
+                if not artifact:
+                    raise EngineError("not_found", "Execution has no simulation fields")
+                value = result_view.surface(self.artifact(workspace_id, artifact))
+            return {
+                **value,
+                "workspace_id": workspace_id,
+                "source_revision": revision_id,
+                "time": history[frame]["time"],
+            }
+        except (ValueError, OSError, KeyError, inspection_adapter.InspectionFailure) as exc:
+            raise EngineError("backend_failure", str(exc)) from exc
 
     def project_context(self, workspace_id: str, context_id: str | None = None) -> dict[str, Any]:
         workspace = self.workspace(workspace_id)
@@ -2630,7 +2806,10 @@ class Engine:
                 operation.id,
             )
         execution_id = self._id("exec")
-        with tempfile.TemporaryDirectory(prefix="ugde-analysis-") as directory:
+        with (
+            tempfile.TemporaryDirectory(prefix="ugde-analysis-") as directory,
+            ExitStack() as cleanup,
+        ):
             temporary = Path(directory)
             source_geometry = None
             try:
@@ -2682,6 +2861,25 @@ class Engine:
                     }
                 ),
                 encoding="utf-8",
+            )
+            live_root = self.root / "simulation-live"
+            live_root.mkdir(exist_ok=True)
+            live_path = live_root / (execution_id + ".json")
+            cleanup.callback(live_path.unlink, missing_ok=True)
+            live_path.write_text(
+                json.dumps(
+                    {
+                        "workspace_id": request.workspace_id,
+                        "source_revision": request.source_revision,
+                        "execution_id": execution_id,
+                        "operation_id": operation.id,
+                        "object_id": obj["id"],
+                        "directory": str(temporary),
+                        "pid": os.getpid(),
+                        "created": time.time(),
+                        "job": _job,
+                    }
+                )
             )
             error = None
             try:
@@ -2782,7 +2980,9 @@ class Engine:
             files = [
                 (path.relative_to(temporary).as_posix(), path, "analysis_input_or_evidence")
                 for path in sorted(temporary.rglob("*"))
-                if path.is_file() and path.name != "mesh_raw.inp"
+                if path.is_file()
+                and path.name
+                not in {"mesh_raw.inp", "live.vtu", "live.json", ".live.vtu", ".live.json"}
             ]
             manifest = {
                 "schema_version": 1,
