@@ -137,8 +137,9 @@ test("selects, pauses, seeks and changes simulation playback speed without chang
   await page.goto(`/#${workspace.workspace_id}`);
   await expect(page.locator("#status")).toContainText("1 object");
   const bounds = await page.locator("canvas").boundingBox();
-  await page.locator("#simulation-trigger").click();
   const panel = page.locator("#simulation-panel");
+  await expect(panel).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause simulation", exact: true })).toBeVisible();
   const selection = panel.locator(".simulation-list");
   await expect(selection.locator("li")).toHaveCount(2);
   await expect(panel.locator("select")).toHaveCount(0);
@@ -159,7 +160,8 @@ test("selects, pauses, seeks and changes simulation playback speed without chang
   await page.getByRole("button", { name: "Play simulation", exact: true }).click();
   await page.getByRole("button", { name: "Pause simulation", exact: true }).click();
   const pausedTime = await panel.getAttribute("data-time");
-  await expect.poll(() => panel.getAttribute("data-time")).toBe(pausedTime);
+  await page.waitForTimeout(2200);
+  await expect(panel).toHaveAttribute("data-time", pausedTime!);
   expect(Number(pausedTime)).toBeLessThan(2);
   await page.getByRole("button", { name: "Playback speed 4×", exact: true }).click();
   await page.getByRole("button", { name: "Play simulation", exact: true }).click();
@@ -171,7 +173,7 @@ test("selects, pauses, seeks and changes simulation playback speed without chang
   liveVersion = 1;
   const live = selection.locator('[data-simulation="exec_live/heat"]');
   await expect(live).toContainText("Live (provisional)", { timeout: 10000 });
-  await live.click();
+  await expect(live).toHaveAttribute("aria-pressed", "true");
   await expect(panel).toHaveAttribute("data-result", /330.0/);
   liveVersion = 2;
   await expect(panel).toHaveAttribute("data-result", /380.0/, { timeout: 10000 });

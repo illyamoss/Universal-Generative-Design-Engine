@@ -316,15 +316,13 @@ export class SimulationViewer {
       const signature = (items: Study[]) =>
         items.map((study) => `${study.execution_id}/${study.operation_id}`).join();
       if (signature(studies) !== signature(this.studies)) {
-        const previousKeys = new Set(this.studies.map((study) => study.execution_id));
+        const previousKeys = new Set(
+          this.studies.map((study) => `${study.execution_id}/${study.operation_id}`),
+        );
         this.studies = studies;
-        if (
-          this.panel.hidden &&
-          studies.some(
-            (study) => study.measurements.provisional && !previousKeys.has(study.execution_id),
-          )
-        )
-          this.trigger.click();
+        const added = studies.find(
+          (study) => !previousKeys.has(`${study.execution_id}/${study.operation_id}`),
+        );
         this.trigger.textContent = `Simulation${studies.length ? ` · ${studies.length}` : ""}`;
         if (
           this.current &&
@@ -337,12 +335,20 @@ export class SimulationViewer {
           this.reset();
         }
         this.renderList();
+        if (added) {
+          this.setOpen(true);
+          await this.choose(added, true);
+        }
       }
       const updated = studies.find(
         (study) =>
           study.execution_id === this.current?.execution_id &&
           study.operation_id === this.current.operation_id,
       );
+      if (updated && this.current?.measurements.provisional && !updated.measurements.provisional) {
+        this.studies = studies;
+        await this.choose(updated, true);
+      }
       if (
         updated?.measurements.provisional &&
         updated.measurements.preview_available &&
@@ -431,7 +437,7 @@ export class SimulationViewer {
       this.playing ? "Pause simulation" : "Play simulation",
     );
   }
-  private async choose(study: Study): Promise<void> {
+  private async choose(study: Study, autoplay = false): Promise<void> {
     this.reset();
     this.current = study;
     this.renderList();
@@ -444,6 +450,7 @@ export class SimulationViewer {
     else
       this.message.textContent = "Meshing / solving · waiting for the first complete native frame";
     this.syncPlayback();
+    if (autoplay && this.current === study && !this.resultError) this.setPlaying(true);
   }
   private async showFrame(index: number): Promise<void> {
     const study = this.current;

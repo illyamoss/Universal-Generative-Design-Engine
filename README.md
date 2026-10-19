@@ -30,7 +30,7 @@ borderless glass interface follows the system light/dark theme automatically. Th
 
 ### Simulation in the viewer
 
-Open **Simulation**, select a saved simulation from the list, then press **Play**. **Pause** holds
+New MCP simulation results appear and play automatically, including live provisional frames. The latest saved simulation also starts when its workspace opens. To inspect another saved simulation, select it in **Simulation**, then press **Play**. **Pause** holds
 its current position; the timeline seeks to a retained sample, and playback speed ranges
 from 0.25× to 4× using a segmented control. Playback loops by default. **Stop** restores the original model. The glass playback controls follow
 the system theme. Result channels are chosen automatically; units, ranges and qualification
@@ -39,7 +39,7 @@ and submitted through MCP.
 
 New analyses open the panel automatically. Complete native field frames update during a
 solve while the live row is active, without reloading the page or moving the camera.
-These rows are labeled **Live (provisional)**; published results appear in the list.
+Pause and manual selections survive ordinary polling. These rows are labeled **Live (provisional)**; published results appear in the list.
 Meshing and short solves may finish before
 an intermediate frame is available. Update speed depends on solver output and computation;
 the viewer does not make expensive simulations compute in real time. Old studies without
