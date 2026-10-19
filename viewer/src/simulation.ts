@@ -99,11 +99,11 @@ interface MotionSample {
 export class SimulationViewer {
   private panel: HTMLElement;
   private trigger: HTMLButtonElement;
-  private list: HTMLSelectElement;
+  private list: HTMLElement;
   private playback: HTMLElement;
   private playButton: HTMLButtonElement;
   private timeline: HTMLInputElement;
-  private speed: HTMLSelectElement;
+  private speed = 1;
   private timeOutput: HTMLElement;
   private fieldName = "";
   private componentIndex = 0;
@@ -149,14 +149,15 @@ export class SimulationViewer {
     this.panel.setAttribute("aria-label", "Simulation results");
     this.panel.innerHTML = `<div class="simulation-heading"><div><span class="workspace-label">ENGINEERING</span><h2>Simulation</h2></div><button data-close aria-label="Close simulation">×</button></div>
       <div data-message role="status">No simulations on this revision.</div>
-      <select class="simulation-list" aria-label="Simulation"><option value="">Design geometry</option></select>
+      <ul class="simulation-list" aria-label="Simulations"></ul>
       <div class="simulation-transport" hidden>
         <input data-timeline type="range" min="0" max="0" step="1" value="0" aria-label="Simulation position">
         <div class="simulation-transport-row">
           <div class="simulation-transport-actions"><button data-play aria-label="Play simulation">▶</button><button data-stop aria-label="Stop simulation">■</button></div>
           <output data-time-output></output>
-          <select data-speed aria-label="Playback speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+
         </div>
+        <div class="simulation-speed" role="group" aria-label="Playback speed">${[0.25, 0.5, 1, 2, 4].map((speed) => `<button type="button" data-speed="${speed}" aria-pressed="${speed === 1}" aria-label="Playback speed ${speed}×">${speed}×</button>`).join("")}</div>
       </div>`;
     document.querySelector("#app")!.append(this.panel);
     const get = <T extends Element>(selector: string): T => this.panel.querySelector<T>(selector)!;
@@ -164,20 +165,8 @@ export class SimulationViewer {
     this.playback = get(".simulation-transport");
     this.playButton = get("[data-play]");
     this.timeline = get("[data-timeline]");
-    this.speed = get("[data-speed]");
     this.timeOutput = get("[data-time-output]");
     this.message = get("[data-message]");
-    this.list.onchange = () => {
-      const study = this.studies.find(
-        (item) => `${item.execution_id}/${item.operation_id}` === this.list.value,
-      );
-      if (study) void this.choose(study);
-      else {
-        this.reset();
-        this.renderList();
-        this.message.textContent = "";
-      }
-    };
     this.playButton.onclick = () => this.setPlaying(!this.playing);
     get<HTMLButtonElement>("[data-stop]").onclick = () => {
       this.reset();
@@ -190,9 +179,15 @@ export class SimulationViewer {
       this.motionTime = this.samples[index]?.time_s ?? 0;
       void this.showFrame(index);
     };
-    this.speed.onchange = () => {
-      this.previous = performance.now();
-    };
+    for (const button of Array.from(this.panel.querySelectorAll<HTMLButtonElement>("[data-speed]")))
+      button.onclick = () => {
+        this.speed = Number(button.dataset.speed);
+        this.previous = performance.now();
+        for (const item of Array.from(
+          this.panel.querySelectorAll<HTMLButtonElement>("[data-speed]"),
+        ))
+          item.setAttribute("aria-pressed", String(item === button));
+      };
     this.trigger.setAttribute("aria-controls", "simulation-panel");
     this.trigger.setAttribute("aria-expanded", "false");
     this.trigger.onclick = () => {
@@ -390,7 +385,7 @@ export class SimulationViewer {
     return `Solved fields · adequacy: ${String(adequacy ?? "not evaluated")} · visualization does not certify the design`;
   }
   private renderList(): void {
-    this.list.replaceChildren(new Option("Design geometry", ""));
+    this.list.replaceChildren();
     for (const study of this.studies) {
       const kind =
         study.kind === "motion"
@@ -402,16 +397,26 @@ export class SimulationViewer {
               : "Pressure" in study.fields
                 ? "Flow"
                 : "Mesh";
-      const option = new Option(
-        `${kind} · ${study.operation_id}${study.measurements.provisional ? " · Live (provisional)" : ""}`,
-        `${study.execution_id}/${study.operation_id}`,
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "simulation-node";
+      button.dataset.simulation = `${study.execution_id}/${study.operation_id}`;
+      button.textContent = `${kind} · ${study.operation_id}${study.measurements.provisional ? " · Live (provisional)" : ""}`;
+      button.title = `${study.execution_id}\n${this.qualification(study)}`;
+      button.setAttribute(
+        "aria-pressed",
+        String(
+          study.execution_id === this.current?.execution_id &&
+            study.operation_id === this.current.operation_id,
+        ),
       );
-      option.title = `${study.execution_id}\n${this.qualification(study)}`;
-      this.list.add(option);
+      button.onclick = () => {
+        void this.choose(study);
+      };
+      row.append(button);
+      this.list.append(row);
     }
-    this.list.value = this.current
-      ? `${this.current.execution_id}/${this.current.operation_id}`
-      : "";
     this.syncPlayback();
   }
   private syncPlayback(): void {
@@ -612,7 +617,7 @@ export class SimulationViewer {
   }
   tick(now: number): void {
     if (!this.playing || this.loading || !this.current) return;
-    const delta = ((now - this.previous) / 1000) * Number(this.speed.value);
+    const delta = ((now - this.previous) / 1000) * this.speed;
     this.elapsed += delta;
     this.previous = now;
     if (this.current.kind === "motion") {
@@ -620,9 +625,8 @@ export class SimulationViewer {
       const last = this.samples.at(-1);
       if (!last) return;
       if (this.motionTime >= last.time_s) {
-        this.motionFrame(this.samples.length - 1);
-        this.setPlaying(false);
-        return;
+        const start = this.samples[0]!.time_s;
+        this.motionTime = start + ((this.motionTime - start) % (last.time_s - start));
       }
       const nextIndex = this.samples.findIndex((sample) => sample.time_s > this.motionTime);
       const index = Math.max(0, nextIndex - 1);
@@ -633,12 +637,9 @@ export class SimulationViewer {
     }
     const index = this.frameIndex;
     const times = this.current.frames.map((frame) => frame.time);
-    const next = index + 1;
-    if (next >= times.length) {
-      this.setPlaying(false);
-      return;
-    }
-    if (this.elapsed >= Math.max(0.016, times[next]! - times[index]!)) {
+    const next = (index + 1) % times.length;
+    const duration = next === 0 ? times[1]! - times[0]! : times[next]! - times[index]!;
+    if (this.elapsed >= Math.max(0.016, duration)) {
       this.elapsed = 0;
       void this.showFrame(next);
     }

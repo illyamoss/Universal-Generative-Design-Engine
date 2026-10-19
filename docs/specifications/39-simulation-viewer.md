@@ -50,9 +50,9 @@ A compact floating Simulation panel shares the existing viewport and navigation 
 A new running study opens it automatically; users can close it. Other right-side panels
 remain mutually exclusive. No document reload, camera reset or geometry revision occurs.
 
-The card contains a simulation selector and a compact glass playback surface with
-Play/Pause, Stop, a seek slider, current/total position and 0.25×/0.5×/1×/2×/4× speed.
-The circular transport buttons, rounded speed control and translucent surfaces follow
+The card contains a Model-style simulation list and a compact glass playback surface with
+Play/Pause, Stop, a seek slider, current/total position and a segmented 0.25×/0.5×/1×/2×/4× speed control.
+The circular transport buttons, rounded segmented speed control and translucent surfaces follow
 the system theme. Field/component selectors and display options remain automatic.
 Empty, queued and error states remain explicit; provisional entries are labeled
 Live (provisional). Execution identity and qualification remain available on hover.
@@ -60,7 +60,7 @@ Live (provisional). Execution identity and qualification remain available on hov
 Selecting a simulation loads its first retained frame paused. Play advances retained
 time-dependent fields or Chrono motion; Pause holds the current position. Seeking pauses
 playback and displays the requested retained sample. Speed changes affect playback only,
-not solver time or evidence. Replay from the end starts at the beginning. Single-frame
+not solver time or evidence. Playback loops by default at the end of the retained sequence; Pause and seeking hold the selected position. There are no simulation or speed dropdown arrows. Single-frame
 results disable Play and seeking. Stop or selecting Design geometry restores original
 transforms and visibility. Selecting another simulation first cleans up the previous one.
 These controls display retained results and do not submit new solver jobs.

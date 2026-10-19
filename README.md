@@ -30,9 +30,9 @@ borderless glass interface follows the system light/dark theme automatically. Th
 
 ### Simulation in the viewer
 
-Open **Simulation**, choose a saved simulation, then press **Play**. **Pause** holds
+Open **Simulation**, select a saved simulation from the list, then press **Play**. **Pause** holds
 its current position; the timeline seeks to a retained sample, and playback speed ranges
-from 0.25× to 4×. **Stop** restores the original model. The glass playback controls follow
+from 0.25× to 4× using a segmented control. Playback loops by default. **Stop** restores the original model. The glass playback controls follow
 the system theme. Result channels are chosen automatically; units, ranges and qualification
 remain available on hover. Playback uses saved results; new solver analyses are configured
 and submitted through MCP.
