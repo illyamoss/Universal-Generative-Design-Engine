@@ -1199,6 +1199,7 @@ input:focus-visible {
 .simulation-panel,
 .selection-card,
 #selection-card,
+#hint,
 #hover-label {
   border: 0;
   border-radius: 20px;
@@ -1215,6 +1216,7 @@ input:focus-visible {
 .model-actions button,
 .simulation-panel button,
 .icon-button,
+#shortcut-help summary,
 .rename-form button {
   border: 0;
   border-radius: 11px;
@@ -1235,6 +1237,36 @@ input:focus-visible {
 .header-actions button:active,
 .simulation-panel button:active {
   transform: scale(0.97);
+}
+#shortcut-help summary {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 10px;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  transition:
+    background 160ms ease,
+    transform 160ms ease;
+}
+#shortcut-help summary:hover,
+#shortcut-help[open] summary {
+  background: color-mix(in srgb, var(--button) 80%, currentColor 8%);
+}
+#shortcut-help summary:active {
+  transform: scale(0.96);
+}
+#hint {
+  z-index: 20;
+  border-radius: 16px;
+  box-shadow:
+    0 16px 48px var(--shadow),
+    0 2px 8px rgb(0 0 0 / 3%);
+  backdrop-filter: blur(28px) saturate(1.25);
+  -webkit-backdrop-filter: blur(28px) saturate(1.25);
 }
 .workspace-menu input,
 #model-search,

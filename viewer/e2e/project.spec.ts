@@ -218,3 +218,58 @@ test("minimal dock, selection card and reversible keyboard isolation", async ({
   await expect(page.locator("#selection-card")).toBeVisible();
   await page.screenshot({ path: "test-results/minimal-selection-card.png" });
 });
+
+test("glass help and floating cards dismiss outside without swallowing the first click", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(75000);
+  const { design, part } = await namedDesign(request);
+  await page.goto(`/#${design.workspace_id}`);
+  await expect(page.locator("#status")).toContainText(design.result_revision);
+
+  const help = page.locator("#shortcut-help");
+  const helpButton = help.locator("summary");
+  await expect
+    .poll(() => helpButton.evaluate((element) => getComputedStyle(element).backdropFilter))
+    .toContain("blur");
+  await helpButton.click();
+  await expect(help).toHaveAttribute("open", "");
+  await expect
+    .poll(() =>
+      page.locator("#hint").evaluate((element) => getComputedStyle(element).backdropFilter),
+    )
+    .toContain("blur");
+
+  const workspaceTrigger = page.locator("#workspace-trigger");
+  await workspaceTrigger.click();
+  await expect(help).not.toHaveAttribute("open", "");
+  await expect(page.locator("#workspace-menu")).toBeVisible();
+  await page.locator("#new-workspace").click();
+  await expect(page.locator("#create-form")).toBeVisible();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await expect(page.locator("#workspace-menu")).toBeHidden();
+  await expect(page.locator("#history-panel")).toBeVisible();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await expect(page.locator("#history-panel")).toBeHidden();
+
+  const modelTrigger = page.getByRole("button", { name: "Model", exact: true });
+  await modelTrigger.click();
+  await expect(page.locator("#model-panel")).toBeVisible();
+  const simulationTrigger = page.getByRole("button", { name: "Simulation", exact: true });
+  await simulationTrigger.click();
+  await expect(page.locator("#model-panel")).toBeHidden();
+  await expect(page.locator("#simulation-panel")).toBeVisible();
+  await simulationTrigger.click();
+  await expect(page.locator("#simulation-panel")).toBeHidden();
+  await modelTrigger.click();
+  await expect(page.locator("#model-panel")).toBeVisible();
+  await page.getByRole("treeitem", { name: "Front-left arm" }).click();
+  await expect(page.locator("#selection-card")).toBeVisible();
+  await workspaceTrigger.click();
+  await expect(page.locator("#selection-card")).toBeHidden();
+  await expect(page.locator("#canvas")).toHaveAttribute("data-selected-objects", part);
+  await expect(page.locator("#workspace-menu")).toBeVisible();
+  await workspaceTrigger.click();
+  await expect(page.locator("#workspace-menu")).toBeHidden();
+});

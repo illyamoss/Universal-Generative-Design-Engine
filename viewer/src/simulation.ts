@@ -129,6 +129,10 @@ export class SimulationViewer {
   private poll: number;
   private frameRequest = 0;
 
+  get isOpen(): boolean {
+    return !this.panel.hidden;
+  }
+
   constructor(
     private scene: THREE.Scene,
     private model: () => THREE.Object3D | null,
@@ -169,19 +173,11 @@ export class SimulationViewer {
     this.trigger.setAttribute("aria-controls", "simulation-panel");
     this.trigger.setAttribute("aria-expanded", "false");
     this.trigger.onclick = () => {
-      this.panel.hidden = !this.panel.hidden;
-      this.trigger.setAttribute("aria-expanded", String(!this.panel.hidden));
-      if (!this.panel.hidden) {
-        document.querySelector<HTMLButtonElement>("#history-close")?.click();
-        const modelPanel = document.querySelector<HTMLElement>("#model-panel");
-        if (modelPanel && !modelPanel.hidden)
-          document.querySelector<HTMLButtonElement>("#model-panel .model-heading button")?.click();
-      }
-      void this.refresh();
+      this.setOpen(this.panel.hidden);
+      if (!this.panel.hidden) void this.refresh();
     };
     get<HTMLButtonElement>("[data-close]").onclick = () => {
-      this.panel.hidden = true;
-      this.trigger.setAttribute("aria-expanded", "false");
+      this.setOpen(false);
     };
     this.select.onchange = () => {
       void this.choose();
@@ -204,6 +200,25 @@ export class SimulationViewer {
     this.poll = window.setInterval(() => {
       void this.refresh();
     }, 2000);
+  }
+
+  setOpen(open: boolean): void {
+    if (open) {
+      const modelPanel = document.querySelector<HTMLElement>("#model-panel");
+      if (modelPanel) modelPanel.hidden = true;
+      document.querySelector("#model-trigger")?.setAttribute("aria-expanded", "false");
+      document.querySelector("#app")?.classList.remove("sidebar-open");
+      const historyPanel = document.querySelector<HTMLElement>("#history-panel");
+      if (historyPanel) historyPanel.hidden = true;
+      document.querySelector("#history-trigger")?.setAttribute("aria-expanded", "false");
+      try {
+        localStorage.setItem("ugde-navigation", "closed");
+      } catch (error) {
+        console.debug("Navigation preference unavailable", error);
+      }
+    }
+    this.panel.hidden = !open;
+    this.trigger.setAttribute("aria-expanded", String(open));
   }
 
   context(workspace: string, revision: string): void {

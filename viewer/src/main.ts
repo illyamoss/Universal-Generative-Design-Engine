@@ -57,6 +57,7 @@ const followMainButton = document.querySelector<HTMLButtonElement>("#follow-main
 const makeCurrentButton = document.querySelector<HTMLButtonElement>("#make-current")!;
 const hoverLabel = document.querySelector<HTMLElement>("#hover-label")!;
 const renderState = document.querySelector<HTMLElement>("#render-state")!;
+const shortcutHelp = document.querySelector<HTMLDetailsElement>("#shortcut-help")!;
 const workspaceTrigger = document.querySelector<HTMLButtonElement>("#workspace-trigger")!;
 const workspaceMenu = document.querySelector<HTMLDivElement>("#workspace-menu")!;
 const workspaceName = document.querySelector<HTMLElement>("#workspace-name")!;
@@ -500,13 +501,6 @@ followMainButton.addEventListener("click", () => {
 makeCurrentButton.addEventListener("click", () => void makeDisplayedRevisionCurrent());
 
 workspaceTrigger.addEventListener("click", () => toggleWorkspaceMenu());
-document.addEventListener("pointerdown", (event) => {
-  if (
-    !workspaceMenu.contains(event.target as Node) &&
-    !workspaceTrigger.contains(event.target as Node)
-  )
-    toggleWorkspaceMenu(false);
-});
 renameForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!activeWorkspaceId || !renameInput.value.trim()) return;
@@ -600,6 +594,33 @@ viewportObserver.observe(canvas);
 window.addEventListener("resize", resize);
 resize();
 const simulations = new SimulationViewer(scene, () => model);
+document.addEventListener("click", (event) => {
+  const target = event.target instanceof Element ? event.target : null;
+  const path = event.composedPath().filter((item): item is Element => item instanceof Element);
+  const within = (selector: string): boolean => path.some((item) => item.matches(selector));
+  const keep = path.find((item) =>
+    item.matches(
+      "#workspace-trigger, #history-trigger, #model-trigger, #simulation-trigger, #shortcut-help, #workspace-menu, #history-panel, #model-panel, #simulation-panel, #selection-card",
+    ),
+  );
+  const keptId = keep?.id;
+
+  if (keptId !== "workspace-menu" && keptId !== "workspace-trigger" && !workspaceMenu.hidden)
+    toggleWorkspaceMenu(false);
+  if (keptId !== "history-panel" && keptId !== "history-trigger" && !historyPanel.hidden)
+    setHistoryOpen(false);
+  if (keptId !== "model-panel" && keptId !== "model-trigger" && browser.isOpen)
+    browser.setOpen(false);
+  if (keptId !== "simulation-panel" && keptId !== "simulation-trigger" && simulations.isOpen)
+    simulations.setOpen(false);
+  if (keptId !== "shortcut-help" && shortcutHelp.open) shortcutHelp.open = false;
+
+  const selectingInScene = target === canvas;
+  const clickedInsideCard = within(
+    "#workspace-menu, #model-panel, #history-panel, #simulation-panel, #selection-card, #hint",
+  );
+  if (!selectingInScene && !clickedInsideCard && browser.hasVisibleCard) browser.dismissCard();
+});
 function animate() {
   frame = requestAnimationFrame(animate);
   controls.update();

@@ -76,3 +76,11 @@ Interactive simulation fields, live provisional output and motion playback follo
 Trackpad orbit and Shift-pan both invert horizontal and vertical scroll direction. Pinch and mouse-wheel zoom retain their existing direction.
 
 Acceptance: system light/dark changes update the interface and rendering without a reload or camera reset; old stored theme preferences have no effect; no theme button remains. Background pixels match the declared RGB values. Borderless panels float without resizing the viewport. Two-finger wheel input changes orbit while preserving target and radius; Shift-wheel translates the target without changing radius; pinch still zooms. Gesture handlers and media-query listeners are disposed with the viewer.
+
+## Floating cards and dismissal (v18)
+
+The keyboard-help `?` control and its popover use the same restrained, borderless glass treatment as the project, model, history, simulation and selection cards. Clicking outside a floating card closes it; clicking inside preserves it. The selected object remains selected when its information card is dismissed. Selecting geometry in the canvas or a part row in the model tree keeps the updated selection card visible.
+
+Outside dismissal runs after the clicked control's own handler, so the first click still activates buttons and switches or toggles panels. Model, History and Simulation remain mutually exclusive; ARIA expanded state and persisted navigation state follow the visible panel. Programmatic panel changes update state directly and do not synthesize nested button clicks.
+
+Acceptance: the `?` control and help popover have translucent blurred surfaces in both themes. A single click opens and closes each panel, and a single click on a different panel switches to it while closing the prior panel. Clicking within a card does not dismiss it; clicking outside dismisses the card without swallowing the click action. Dismissing the selected-part card leaves the scene selection and MCP focus intact; clicking a part in the scene or model tree displays its card again.

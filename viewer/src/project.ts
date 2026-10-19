@@ -92,6 +92,14 @@ export class ProjectBrowser {
   private focus: HTMLElement;
   private resources: HTMLElement;
 
+  get isOpen(): boolean {
+    return !this.panel.hidden;
+  }
+
+  get hasVisibleCard(): boolean {
+    return !this.card.hidden;
+  }
+
   constructor(
     private readonly selectScene: (ids: Set<string>) => void,
     private readonly visibility: (
@@ -233,6 +241,10 @@ export class ProjectBrowser {
       document.querySelector("#history-trigger")!.setAttribute("aria-expanded", "false");
     }
     document.querySelector("#app")!.classList.toggle("sidebar-open", open);
+  }
+
+  dismissCard(): void {
+    this.card.hidden = true;
   }
 
   toggleIsolation(): void {
