@@ -448,6 +448,12 @@ def test_mcp_and_http_batch_contracts_and_alias_guards(tmp_path: Path) -> None:
             },
         )
         assert initialized.status_code == 200
+        instructions = initialized.json()["result"]["instructions"]
+        assert "no computer use" in instructions
+        assert "engine_snapshot" in instructions
+        assert "Small edit:" in instructions
+        assert "expected revision" in instructions
+
         headers["Mcp-Session-Id"] = initialized.headers["mcp-session-id"]
         headers["Mcp-Protocol-Version"] = initialized.json()["result"]["protocolVersion"]
         assert (

@@ -117,3 +117,18 @@ Jobs transition `queued → running → succeeded|failed|cancelled`; queued canc
 Typed schemas and executable contract fixtures are added with implementation. This document does not prescribe hundreds of unused operation schemas, a custom protocol, or a new execution framework.
 
 Project metadata, named part creation and explicit focus guards extend the operation envelope as described in [37](37-project-structure-and-context.md). Registry capabilities expose output metadata schemas alongside operation arguments.
+
+## Modeling execution guidance
+
+MCP initialization supplies a concise task-routing policy: MCP-only modeling and images,
+a focused context/edit/check path for small edits, coherent batches and milestone
+inspection for new designs, and readiness checks before requested engineering studies.
+Computer use, browser screenshots and source/script detours are prohibited for modeling;
+explicit engine/UI development is outside that policy. Context reuse never bypasses stale
+selection, revision conflicts or geometry/evidence checks. The full optional agent prompt
+is [engineering design agent](../engineer-system-prompt.md).
+
+Keep only one enabled client connection per engine endpoint. Restart the backend after
+instruction changes and reconnect the MCP client to receive initialization guidance.
+Instructions do not revoke host tools or set model reasoning effort; speed improvements
+require measured modeling runs and are not inferred from these configuration changes.

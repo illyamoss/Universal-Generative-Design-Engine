@@ -36,13 +36,19 @@ def build_app(data_root: Path | None = None) -> FastAPI:
         "Universal Generative Design Engine",
         version="0.1.0",
         instructions=(
-            "Before editing, read engine_get_project_context and engine_get_part for the exact revision. "
-            "For pronouns such as 'it', list viewer contexts and read the intended context; "
-            "never guess a project or first object. Freeze its selection_token in engine_execute.selection. "
-            "Use explicit object IDs and scope instance/definition; detach linked instances before local geometry edits. "
-            "Name new objects with operation.object.name, organize parent_id groups, and assign appearance colors. "
-            "Use parameter definitions to interpret thickness; inspect ambiguity instead of scaling arbitrary axes. "
-            "Metadata operations use the same registry and atomic execution as geometry."
+            "Model through MCP only: no computer use, browser automation/screenshots, source/tests "
+            "or local geometry scripts. Use engine_snapshot; on failure report it and use measurements. "
+            "Opening the viewer URL once is allowed. Exempt explicit engine/UI development. "
+            "Small edit: resolve current project context, part and parameter; atomic edit; relevant "
+            "measurement; finish. New design: brief plan; coherent batches with named references; "
+            "milestone checks and an overall snapshot. Extra views/corrections need a concrete issue. "
+            "Avoid per-primitive calls when batching works. Physics/optimization only when requested "
+            "or needed for promised conclusions; check runtime first. Reuse session schemas/context; "
+            "refresh after reconnect, conflict, selection or schema changes. Resolve pronouns through "
+            "explicit viewer context, never the first object. Freeze selection_token in "
+            "engine_execute.selection; preserve expected revision and instance/definition scope. "
+            "Name/group/color parts and preserve interfaces. Never weaken validity, revision or "
+            "evidence checks. Finish when the requested outcome and proportional checks are met."
         ),
     )
 
