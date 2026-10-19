@@ -4,7 +4,6 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutlinePass } from "three/addons/postprocessing/OutlinePass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
-import { disposeObject } from "./scene";
 
 export type Theme = "light" | "dark";
 
@@ -92,7 +91,6 @@ export class Studio {
   private readonly fill = new THREE.HemisphereLight(0xe5edfa, 0x7a8492, 0.9);
   private readonly composer: EffectComposer;
   private readonly outline: OutlinePass;
-  private floor: THREE.Mesh<THREE.PlaneGeometry, THREE.ShadowMaterial> | null = null;
   private diagonal = 1;
   private readonly center = new THREE.Vector3();
   private theme: Theme = "light";
@@ -141,7 +139,7 @@ export class Studio {
 
   setTheme(theme: Theme): void {
     this.theme = theme;
-    // Additive edges wash out on a pale floor; alpha blending retains their original hue.
+    // Alpha blending keeps the original outline hue visible on a pale background.
     this.outline.overlayMaterial.blending =
       theme === "light" ? THREE.NormalBlending : THREE.AdditiveBlending;
     // Transparent output preserves the exact system-theme CSS background through
@@ -153,29 +151,12 @@ export class Studio {
       this.diagonal * 6,
       this.diagonal * 24,
     );
-    if (this.floor) this.floor.material.opacity = theme === "light" ? 0.12 : 0.22;
     this.cameraChanged();
   }
 
   stage(bounds: THREE.Box3, diagonal: number): void {
-    if (this.floor) {
-      this.floor.removeFromParent();
-      disposeObject(this.floor);
-    }
     this.diagonal = diagonal;
     const center = bounds.getCenter(this.center);
-    this.floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(diagonal * 64, diagonal * 64),
-      new THREE.ShadowMaterial({
-        opacity: this.theme === "light" ? 0.12 : 0.22,
-        depthWrite: false,
-      }),
-    );
-    this.floor.name = "Preview stage";
-    // Lower the presentation plane instead of translating authoritative geometry.
-    this.floor.position.set(center.x, center.y, bounds.min.z - diagonal * 0.42);
-    this.floor.receiveShadow = true;
-    this.scene.add(this.floor);
     this.setTheme(this.theme);
     this.key.position.copy(center).add(new THREE.Vector3(-2, -3, 5).multiplyScalar(diagonal));
     this.key.target.position.copy(center);
@@ -193,12 +174,7 @@ export class Studio {
   }
 
   cameraChanged(): void {
-    if (!this.floor) return;
     const distance = this.camera.position.distanceTo(this.center);
-    const extent = Math.max(this.diagonal * 64, distance * 16);
-    this.floor.scale.setScalar(extent / (this.diagonal * 64));
-    this.floor.position.x = this.camera.position.x;
-    this.floor.position.y = this.camera.position.y;
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.near = Math.max(this.diagonal * 6, distance * 2);
       this.scene.fog.far = Math.max(this.diagonal * 24, distance * 6);
@@ -210,7 +186,6 @@ export class Studio {
   }
 
   dispose(): void {
-    if (this.floor) disposeObject(this.floor);
     this.environment.dispose();
     this.scene.remove(this.key, this.key.target, this.softbox, this.fill);
     this.key.shadow.map?.dispose();
