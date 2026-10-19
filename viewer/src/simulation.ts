@@ -99,7 +99,12 @@ interface MotionSample {
 export class SimulationViewer {
   private panel: HTMLElement;
   private trigger: HTMLButtonElement;
-  private list: HTMLElement;
+  private list: HTMLSelectElement;
+  private playback: HTMLElement;
+  private playButton: HTMLButtonElement;
+  private timeline: HTMLInputElement;
+  private speed: HTMLSelectElement;
+  private timeOutput: HTMLElement;
   private fieldName = "";
   private componentIndex = 0;
   private frameIndex = 0;
@@ -144,11 +149,50 @@ export class SimulationViewer {
     this.panel.setAttribute("aria-label", "Simulation results");
     this.panel.innerHTML = `<div class="simulation-heading"><div><span class="workspace-label">ENGINEERING</span><h2>Simulation</h2></div><button data-close aria-label="Close simulation">×</button></div>
       <div data-message role="status">No simulations on this revision.</div>
-      <ul class="simulation-list" aria-label="Simulations"></ul>`;
+      <select class="simulation-list" aria-label="Simulation"><option value="">Design geometry</option></select>
+      <div class="simulation-transport" hidden>
+        <input data-timeline type="range" min="0" max="0" step="1" value="0" aria-label="Simulation position">
+        <div class="simulation-transport-row">
+          <div class="simulation-transport-actions"><button data-play aria-label="Play simulation">▶</button><button data-stop aria-label="Stop simulation">■</button></div>
+          <output data-time-output></output>
+          <select data-speed aria-label="Playback speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        </div>
+      </div>`;
     document.querySelector("#app")!.append(this.panel);
     const get = <T extends Element>(selector: string): T => this.panel.querySelector<T>(selector)!;
     this.list = get(".simulation-list");
+    this.playback = get(".simulation-transport");
+    this.playButton = get("[data-play]");
+    this.timeline = get("[data-timeline]");
+    this.speed = get("[data-speed]");
+    this.timeOutput = get("[data-time-output]");
     this.message = get("[data-message]");
+    this.list.onchange = () => {
+      const study = this.studies.find(
+        (item) => `${item.execution_id}/${item.operation_id}` === this.list.value,
+      );
+      if (study) void this.choose(study);
+      else {
+        this.reset();
+        this.renderList();
+        this.message.textContent = "";
+      }
+    };
+    this.playButton.onclick = () => this.setPlaying(!this.playing);
+    get<HTMLButtonElement>("[data-stop]").onclick = () => {
+      this.reset();
+      this.renderList();
+      this.message.textContent = "";
+    };
+    this.timeline.oninput = () => {
+      const index = Number(this.timeline.value);
+      this.setPlaying(false);
+      this.motionTime = this.samples[index]?.time_s ?? 0;
+      void this.showFrame(index);
+    };
+    this.speed.onchange = () => {
+      this.previous = performance.now();
+    };
     this.trigger.setAttribute("aria-controls", "simulation-panel");
     this.trigger.setAttribute("aria-expanded", "false");
     this.trigger.onclick = () => {
@@ -206,9 +250,12 @@ export class SimulationViewer {
     this.componentIndex = 0;
     this.frameIndex = 0;
     this.lastFrame = 0;
+    this.motionTime = 0;
+    this.timeOutput.textContent = "";
     this.resultError = "";
     this.panel.removeAttribute("data-result");
     this.panel.removeAttribute("data-time");
+    this.syncPlayback();
   }
   private restore(): void {
     for (const [part, original] of this.originals) {
@@ -343,11 +390,8 @@ export class SimulationViewer {
     return `Solved fields · adequacy: ${String(adequacy ?? "not evaluated")} · visualization does not certify the design`;
   }
   private renderList(): void {
-    this.list.replaceChildren();
+    this.list.replaceChildren(new Option("Design geometry", ""));
     for (const study of this.studies) {
-      const row = document.createElement("li");
-      row.dataset.simulation = `${study.execution_id}/${study.operation_id}`;
-      const label = document.createElement("span");
       const kind =
         study.kind === "motion"
           ? "Motion"
@@ -358,28 +402,29 @@ export class SimulationViewer {
               : "Pressure" in study.fields
                 ? "Flow"
                 : "Mesh";
-      label.textContent = `${kind} · ${study.operation_id}${study.measurements.provisional ? " · Live (provisional)" : ""}`;
-      label.title = `${study.execution_id}\n${this.qualification(study)}`;
-      const active =
-        study.execution_id === this.current?.execution_id &&
-        study.operation_id === this.current.operation_id;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = active ? "Stop" : "Run";
-      button.setAttribute(
-        "aria-label",
-        `${active ? "Stop" : "Run"} ${kind.toLowerCase()} simulation ${study.operation_id}`,
+      const option = new Option(
+        `${kind} · ${study.operation_id}${study.measurements.provisional ? " · Live (provisional)" : ""}`,
+        `${study.execution_id}/${study.operation_id}`,
       );
-      button.onclick = () => {
-        if (active) {
-          this.reset();
-          this.message.textContent = "";
-          this.renderList();
-        } else void this.choose(study);
-      };
-      row.append(label, button);
-      this.list.append(row);
+      option.title = `${study.execution_id}\n${this.qualification(study)}`;
+      this.list.add(option);
     }
+    this.list.value = this.current
+      ? `${this.current.execution_id}/${this.current.operation_id}`
+      : "";
+    this.syncPlayback();
+  }
+  private syncPlayback(): void {
+    this.playback.hidden = !this.current;
+    this.playButton.disabled = this.lastFrame === 0;
+    this.timeline.disabled = this.lastFrame === 0;
+    this.timeline.max = String(this.lastFrame);
+    this.timeline.value = String(this.frameIndex);
+    this.playButton.textContent = this.playing ? "Ⅱ" : "▶";
+    this.playButton.setAttribute(
+      "aria-label",
+      this.playing ? "Pause simulation" : "Play simulation",
+    );
   }
   private async choose(study: Study): Promise<void> {
     this.reset();
@@ -393,7 +438,7 @@ export class SimulationViewer {
       await this.showFrame(0);
     else
       this.message.textContent = "Meshing / solving · waiting for the first complete native frame";
-    if (this.current === study) this.setPlaying(true);
+    this.syncPlayback();
   }
   private async showFrame(index: number): Promise<void> {
     const study = this.current;
@@ -471,6 +516,13 @@ export class SimulationViewer {
   }
   private timeLabel(time: number): void {
     this.panel.dataset.time = String(time);
+    const total =
+      this.current?.kind === "motion"
+        ? this.samples.at(-1)?.time_s
+        : this.current?.frames.at(-1)?.time;
+    const unit = this.current?.measurements.time_unit === "load_factor" ? "load" : "s";
+    this.timeOutput.textContent = `${time.toFixed(2)} / ${(total ?? time).toFixed(2)} ${unit}`;
+    this.syncPlayback();
   }
   private motionFrame(index: number, fraction = 0): void {
     const sample = this.samples[index];
@@ -545,28 +597,22 @@ export class SimulationViewer {
     this.panel.dataset.result = field
       ? `${this.fieldName} · ${component === -1 ? "magnitude · " : ""}${unit} · ${low.toPrecision(4)} — ${high.toPrecision(4)}`
       : "Solver mesh";
-    const key = `${this.current.execution_id}/${this.current.operation_id}`;
-    const row = Array.from(this.list.querySelectorAll("li")).find(
-      (item) => item.dataset.simulation === key,
-    );
-    const label = row?.querySelector("span");
-    if (label)
-      label.title = `${this.current.execution_id}\n${this.qualification(this.current)}\n${this.panel.dataset.result}`;
+    this.list.title = `${this.qualification(this.current)}\n${this.panel.dataset.result}`;
   }
   private setPlaying(value: boolean): void {
     this.playing = value && this.lastFrame > 0;
     this.elapsed = 0;
     this.previous = performance.now();
-    this.motionTime = this.samples[this.frameIndex]?.time_s ?? 0;
     if (value && this.lastFrame > 0 && this.frameIndex === this.lastFrame) {
       this.frameIndex = 0;
       this.motionTime = 0;
       void this.showFrame(0);
     }
+    this.syncPlayback();
   }
   tick(now: number): void {
     if (!this.playing || this.loading || !this.current) return;
-    const delta = (now - this.previous) / 1000;
+    const delta = ((now - this.previous) / 1000) * Number(this.speed.value);
     this.elapsed += delta;
     this.previous = now;
     if (this.current.kind === "motion") {

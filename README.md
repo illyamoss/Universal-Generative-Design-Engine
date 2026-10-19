@@ -30,11 +30,12 @@ borderless glass interface follows the system light/dark theme automatically. Th
 
 ### Simulation in the viewer
 
-Open **Simulation** for a list of saved simulations. **Run** displays a static result or
-plays recorded dynamic/thermal/flow frames and mechanism motion. **Stop** restores the
-original model. The viewer chooses the result channel automatically; units, ranges and
-qualification remain available by hovering the simulation name. Run plays retained
-results; new solver analyses are configured and submitted through MCP.
+Open **Simulation**, choose a saved simulation, then press **Play**. **Pause** holds
+its current position; the timeline seeks to a retained sample, and playback speed ranges
+from 0.25× to 4×. **Stop** restores the original model. The glass playback controls follow
+the system theme. Result channels are chosen automatically; units, ranges and qualification
+remain available on hover. Playback uses saved results; new solver analyses are configured
+and submitted through MCP.
 
 New analyses open the panel automatically. Complete native field frames update during a
 solve while the live row is active, without reloading the page or moving the camera.

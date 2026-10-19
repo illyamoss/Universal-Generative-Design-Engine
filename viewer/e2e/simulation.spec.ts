@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("runs saved simulations from a minimal list and restores the design on Stop", async ({
+test("selects, pauses, seeks and changes simulation playback speed without changing the viewport", async ({
   page,
   request,
 }) => {
@@ -95,7 +95,7 @@ test("runs saved simulations from a minimal list and restores the design on Stop
                 },
               },
               {
-                time_s: 0.2,
+                time_s: 2,
                 poses_mm: {
                   [result.outputs.part.object_id]: [
                     [0, -1, 0, 20],
@@ -139,26 +139,36 @@ test("runs saved simulations from a minimal list and restores the design on Stop
   const bounds = await page.locator("canvas").boundingBox();
   await page.locator("#simulation-trigger").click();
   const panel = page.locator("#simulation-panel");
-  await expect(panel.locator(".simulation-list li")).toHaveCount(2);
-  await expect(panel.locator("select, input, details")).toHaveCount(0);
-  await page.getByRole("button", { name: "Run thermal simulation heat", exact: true }).click();
+  const selection = page.getByLabel("Simulation", { exact: true });
+  await expect(selection.locator("option")).toHaveCount(3);
+  await expect(page.getByLabel("Result field")).toHaveCount(0);
+  await selection.selectOption("exec_fields/heat");
+  await expect(panel).toHaveAttribute("data-time", "0.1");
+  await page.getByRole("button", { name: "Play simulation", exact: true }).click();
   await expect(panel).toHaveAttribute("data-time", "0.2");
   await expect(panel).toHaveAttribute("data-result", /NDTEMP · K.*340.0/);
+  await page.getByLabel("Simulation position").fill("0");
+  await expect(panel).toHaveAttribute("data-time", "0.1");
+  await expect(page.getByRole("button", { name: "Play simulation", exact: true })).toBeVisible();
   expect(await page.locator("canvas").boundingBox()).toEqual(bounds);
-  await page.getByRole("button", { name: "Stop thermal simulation heat", exact: true }).click();
+  await page.getByRole("button", { name: "Stop simulation", exact: true }).click();
   await expect(panel).not.toHaveAttribute("data-result");
-  await page.getByRole("button", { name: "Run motion simulation motion", exact: true }).click();
-  await expect(panel).toHaveAttribute("data-time", "0.2");
-  await expect(panel.locator('[data-simulation="exec_motion/motion"] span')).toHaveAttribute(
-    "title",
-    /collisions: pass/,
-  );
-  await page.getByRole("button", { name: "Stop motion simulation motion", exact: true }).click();
+  await selection.selectOption("exec_motion/motion");
+  await page.getByLabel("Playback speed").selectOption("0.25");
+  await page.getByRole("button", { name: "Play simulation", exact: true }).click();
+  await page.getByRole("button", { name: "Pause simulation", exact: true }).click();
+  const pausedTime = await panel.getAttribute("data-time");
+  await expect.poll(() => panel.getAttribute("data-time")).toBe(pausedTime);
+  expect(Number(pausedTime)).toBeLessThan(2);
+  await page.getByLabel("Playback speed").selectOption("4");
+  await page.getByRole("button", { name: "Play simulation", exact: true }).click();
+  await expect(panel).toHaveAttribute("data-time", "2");
+  await page.getByRole("button", { name: "Stop simulation", exact: true }).click();
   await expect(panel).not.toHaveAttribute("data-time");
   liveVersion = 1;
-  const live = panel.locator('[data-simulation="exec_live/heat"]');
+  const live = selection.locator('option[value="exec_live/heat"]');
   await expect(live).toContainText("Live (provisional)", { timeout: 10000 });
-  await live.getByRole("button", { name: /Run/ }).click();
+  await selection.selectOption("exec_live/heat");
   await expect(panel).toHaveAttribute("data-result", /330.0/);
   liveVersion = 2;
   await expect(panel).toHaveAttribute("data-result", /380.0/, { timeout: 10000 });

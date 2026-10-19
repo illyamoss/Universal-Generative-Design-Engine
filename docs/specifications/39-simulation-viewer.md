@@ -50,16 +50,20 @@ A compact floating Simulation panel shares the existing viewport and navigation 
 A new running study opens it automatically; users can close it. Other right-side panels
 remain mutually exclusive. No document reload, camera reset or geometry revision occurs.
 
-The card contains a list of revision-owned simulations and one Run/Stop action per
-row. It has no field/component selectors, display options, timeline, speed selector or
-numerical legend. Empty, queued and error states remain explicit; provisional rows are
-labeled Live (provisional). Names expose execution identity and qualification on hover.
+The card contains a simulation selector and a compact glass playback surface with
+Play/Pause, Stop, a seek slider, current/total position and 0.25×/0.5×/1×/2×/4× speed.
+The circular transport buttons, rounded speed control and translucent surfaces follow
+the system theme. Field/component selectors and display options remain automatic.
+Empty, queued and error states remain explicit; provisional entries are labeled
+Live (provisional). Execution identity and qualification remain available on hover.
 
-Run displays retained results, automatically playing time-dependent fields or Chrono
-motion at their native timing. It does not submit a new solver job or invent analysis
-settings. Static results remain displayed until Stop. Stop restores original transforms
-and visibility; running another row switches atomically through the same cleanup path.
-No simulation is selected merely by opening the card.
+Selecting a simulation loads its first retained frame paused. Play advances retained
+time-dependent fields or Chrono motion; Pause holds the current position. Seeking pauses
+playback and displays the requested retained sample. Speed changes affect playback only,
+not solver time or evidence. Replay from the end starts at the beginning. Single-frame
+results disable Play and seeking. Stop or selecting Design geometry restores original
+transforms and visibility. Selecting another simulation first cleans up the previous one.
+These controls display retained results and do not submit new solver jobs.
 
 The viewer automatically selects stress, temperature, pressure, displacement or the
 first available native channel, in that order. Multi-component quantities use magnitude;
@@ -83,7 +87,7 @@ archive fixtures verify time/frame identity. Cross-workspace reads, invalid indi
 cancelled attempts and removed sessions are rejected. Real CalculiX axial stress and
 20-increment dynamics, SU2 transient fields and Chrono motion pass the same viewer data
 path. A real SU2 test observes provisional fields before solver completion. Browser tests
-exercise the minimal list, Run/Stop, time playback, live updates, motion, restoring design and an
+exercise selection, Play/Pause, seeking, speed, Stop, time playback, live updates, motion, restoring design and an
 unchanged viewport. Three.js interpolation is checked against an independent rigid pose.
 
 Not included: volume ray marching, internal interpolated sections, streamline integration,
