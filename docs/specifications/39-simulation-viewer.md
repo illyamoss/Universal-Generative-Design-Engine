@@ -75,7 +75,7 @@ A scientific Three.js lookup table colors the surface. Invalid fields fail visib
 Field playback shows retained native increments only. Chrono motion uses Three.js
 translation/quaternion interpolation between native poses; sampled collision checks do
 not certify intermediate poses. Running a provisional row follows newly published native
-previews. Revision/workspace changes or removal of a selected provisional study restore
+previews. A new accepted modeling revision or workspace switch closes the Simulation card and restores design geometry. A new simulation on that revision can open it again automatically. Unchanged revision polling does not close it. Removal of a selected provisional study restores
 design geometry; obsolete responses cannot replace a newer run. No camera reset or
 viewport resize occurs. The browser caches at most three field frames and disposes
 replaced surfaces, timers and original-state references.

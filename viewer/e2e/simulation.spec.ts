@@ -184,6 +184,31 @@ test("selects, pauses, seeks and changes simulation playback speed without chang
   await expect(live).toHaveCount(0, { timeout: 10000 });
   await expect(panel).not.toHaveAttribute("data-result");
   expect(await page.locator("canvas").boundingBox()).toEqual(bounds);
+  await selection.locator('[data-simulation="exec_fields/heat"]').click();
+  await expect(panel).toHaveAttribute("data-result", /NDTEMP/);
+  const continued = await request.post("/api/execute", {
+    data: {
+      workspace_id: workspace.workspace_id,
+      source_revision: result.result_revision,
+      expected_revision: result.result_revision,
+      target_pointer: "main",
+      idempotency_key: crypto.randomUUID(),
+      operations: [
+        {
+          id: "next-part",
+          name: "geometry.sphere",
+          version: 1,
+          arguments: { radius: 2, unit: "mm" },
+        },
+      ],
+    },
+  });
+  expect(continued.ok()).toBeTruthy();
+  const next = (await continued.json()) as { result_revision: string };
+  await expect(page.locator("#status")).toContainText(next.result_revision, { timeout: 15000 });
+  await expect(panel).toBeHidden();
+  await expect(panel).not.toHaveAttribute("data-result");
+  await expect(page.locator("#simulation-trigger")).toHaveAttribute("aria-expanded", "false");
   await page.locator("#history-trigger").click();
   await expect(page.locator("#simulation-panel")).toBeHidden();
 });

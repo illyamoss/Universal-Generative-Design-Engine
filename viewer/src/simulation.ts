@@ -227,6 +227,7 @@ export class SimulationViewer {
 
   context(workspace: string, revision: string): void {
     if (workspace === this.workspace && revision === this.revision) return;
+    this.setOpen(false);
     this.reset();
     this.workspace = workspace;
     this.revision = revision;
