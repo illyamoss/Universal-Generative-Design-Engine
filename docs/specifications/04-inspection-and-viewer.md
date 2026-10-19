@@ -73,4 +73,6 @@ Interactive simulation fields, live provisional output and motion playback follo
 
 ## Glass interface and system navigation (v17)
 
+Trackpad orbit and Shift-pan both invert horizontal and vertical scroll direction. Pinch and mouse-wheel zoom retain their existing direction.
+
 Acceptance: system light/dark changes update the interface and rendering without a reload or camera reset; old stored theme preferences have no effect; no theme button remains. Background pixels match the declared RGB values. Borderless panels float without resizing the viewport. Two-finger wheel input changes orbit while preserving target and radius; Shift-wheel translates the target without changing radius; pinch still zooms. Gesture handlers and media-query listeners are disposed with the viewer.

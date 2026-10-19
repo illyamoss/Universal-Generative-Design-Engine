@@ -28,7 +28,7 @@ export function trackpadNavigation(canvas: HTMLCanvasElement, controls: OrbitCon
         controls.keyPanSpeed = Math.abs(delta) * controls.panSpeed;
         commands.dispatchEvent(
           new KeyboardEvent("keydown", {
-            code: delta > 0 ? positive : negative,
+            code: delta > 0 ? negative : positive,
             ctrlKey: !event.shiftKey,
             cancelable: true,
           }),
