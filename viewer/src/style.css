@@ -1240,10 +1240,10 @@ input:focus-visible {
 }
 #shortcut-help summary {
   display: grid;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   place-items: center;
-  border-radius: 10px;
+  border-radius: 8px;
   color: inherit;
   font-size: 12px;
   font-weight: 600;
