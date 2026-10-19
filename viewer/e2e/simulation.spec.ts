@@ -139,7 +139,10 @@ test("selects, pauses, seeks and changes simulation playback speed without chang
   const bounds = await page.locator("canvas").boundingBox();
   const panel = page.locator("#simulation-panel");
   await expect(panel).toBeVisible();
-  await expect(page.getByRole("button", { name: "Pause simulation", exact: true })).toBeVisible();
+  await expect(panel).toHaveAttribute("data-time", "0.2");
+  await expect(page.getByRole("button", { name: "Play simulation", exact: true })).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(panel).toHaveAttribute("data-time", "0.2");
   const selection = panel.locator(".simulation-list");
   await expect(selection.locator("li")).toHaveCount(2);
   await expect(panel.locator("select")).toHaveCount(0);

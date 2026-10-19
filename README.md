@@ -30,9 +30,9 @@ borderless glass interface follows the system light/dark theme automatically. Th
 
 ### Simulation in the viewer
 
-New MCP simulation results appear and play automatically, including live provisional frames. The latest saved simulation also starts when its workspace opens. To inspect another saved simulation, select it in **Simulation**, then press **Play**. **Pause** holds
+New MCP simulation results appear and play once automatically, including live provisional frames. The latest saved simulation also starts when its workspace opens. To inspect another saved simulation, select it in **Simulation**, then press **Play**. **Pause** holds
 its current position; the timeline seeks to a retained sample, and playback speed ranges
-from 0.25× to 4× using a segmented control. Playback loops by default. **Stop** restores the original model. The glass playback controls follow
+from 0.25× to 4× using a segmented control. Manual playback loops; automatic playback holds the final frame after one pass. **Stop** restores the original model. The glass playback controls follow
 the system theme. Result channels are chosen automatically; units, ranges and qualification
 remain available on hover. Playback uses saved results; new solver analyses are configured
 and submitted through MCP.

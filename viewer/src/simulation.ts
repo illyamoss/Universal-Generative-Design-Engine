@@ -121,6 +121,7 @@ export class SimulationViewer {
   private originals = new Map<THREE.Object3D, { matrix: THREE.Matrix4; visible: boolean }>();
   private cache = new Map<number, Surface>();
   private playing = false;
+  private loopPlayback = true;
   private elapsed = 0;
   private previous = 0;
   private motionTime = 0;
@@ -167,7 +168,10 @@ export class SimulationViewer {
     this.timeline = get("[data-timeline]");
     this.timeOutput = get("[data-time-output]");
     this.message = get("[data-message]");
-    this.playButton.onclick = () => this.setPlaying(!this.playing);
+    this.playButton.onclick = () => {
+      if (!this.playing) this.loopPlayback = true;
+      this.setPlaying(!this.playing);
+    };
     get<HTMLButtonElement>("[data-stop]").onclick = () => {
       this.reset();
       this.renderList();
@@ -450,7 +454,10 @@ export class SimulationViewer {
     else
       this.message.textContent = "Meshing / solving · waiting for the first complete native frame";
     this.syncPlayback();
-    if (autoplay && this.current === study && !this.resultError) this.setPlaying(true);
+    if (autoplay && this.current === study && !this.resultError) {
+      this.loopPlayback = false;
+      this.setPlaying(true);
+    }
   }
   private async showFrame(index: number): Promise<void> {
     const study = this.current;
@@ -632,6 +639,11 @@ export class SimulationViewer {
       const last = this.samples.at(-1);
       if (!last) return;
       if (this.motionTime >= last.time_s) {
+        if (!this.loopPlayback) {
+          this.motionFrame(this.samples.length - 1);
+          this.setPlaying(false);
+          return;
+        }
         const start = this.samples[0]!.time_s;
         this.motionTime = start + ((this.motionTime - start) % (last.time_s - start));
       }
@@ -644,6 +656,10 @@ export class SimulationViewer {
     }
     const index = this.frameIndex;
     const times = this.current.frames.map((frame) => frame.time);
+    if (!this.loopPlayback && index === this.lastFrame) {
+      this.setPlaying(false);
+      return;
+    }
     const next = (index + 1) % times.length;
     const duration = next === 0 ? times[1]! - times[0]! : times[next]! - times[index]!;
     if (this.elapsed >= Math.max(0.016, duration)) {

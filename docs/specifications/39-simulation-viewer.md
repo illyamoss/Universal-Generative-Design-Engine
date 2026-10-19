@@ -57,10 +57,10 @@ the system theme. Field/component selectors and display options remain automatic
 Empty, queued and error states remain explicit; provisional entries are labeled
 Live (provisional). Execution identity and qualification remain available on hover.
 
-New simulation results automatically open the card, select the new entry and start playback; on workspace load the latest available entry starts automatically. A newly available live preview follows published frames without a manual action. Unchanged polling never restarts paused/stopped playback or overrides manual selection. Explicitly selecting an existing simulation loads its first retained frame paused. Play advances retained
+New simulation results automatically open the card, select the new entry and play it once, holding the final frame; on workspace load the latest available entry plays once automatically. A newly available live preview follows published frames without a manual action. Unchanged polling never restarts paused/stopped playback or overrides manual selection. Explicitly selecting an existing simulation loads its first retained frame paused. Play advances retained
 time-dependent fields or Chrono motion; Pause holds the current position. Seeking pauses
 playback and displays the requested retained sample. Speed changes affect playback only,
-not solver time or evidence. Playback loops by default at the end of the retained sequence; Pause and seeking hold the selected position. There are no simulation or speed dropdown arrows. Single-frame
+not solver time or evidence. Manual Play loops by default; automatic playback from new MCP results or workspace loading plays once and holds the final sample. Pause and seeking hold the selected position. There are no simulation or speed dropdown arrows. Single-frame
 results disable Play and seeking. Stop or selecting Design geometry restores original
 transforms and visibility. Selecting another simulation first cleans up the previous one.
 These controls display retained results and do not submit new solver jobs.
